@@ -114,9 +114,9 @@ class _HomeShellState extends State<HomeShell> {
                           }),
                         ),
                         _BottomTabItem(
-                          icon: CupertinoIcons.sparkles,
-                          activeIcon: CupertinoIcons.sparkles,
-                          label: 'AI & Bộ lọc',
+                          icon: CupertinoIcons.slider_horizontal_3,
+                          activeIcon: CupertinoIcons.slider_horizontal_3,
+                          label: 'Cài đặt',
                           selected: _currentTab == 2,
                           onTap: () => setState(() {
                             _isImmersiveReading = false;

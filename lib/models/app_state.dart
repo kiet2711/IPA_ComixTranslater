@@ -18,13 +18,21 @@ enum TranslationModel {
     isImplemented: true,
     badge: 'Ổn định',
   ),
-  gemmaModels(
-    id: 'gemma-series',
-    name: 'Gemma (2 models)',
-    provider: 'Google Gemma',
-    description: 'Tạm chưa thiết kế • Sẽ bổ sung sau.',
-    isImplemented: false,
-    badge: 'Chưa thiết kế',
+  gemma4_26b(
+    id: 'gemma-4-26b-a4b-it',
+    name: 'Gemma 4 26B',
+    provider: 'Google Gemma (Gemini API)',
+    description: 'Gemma 4 26B A4B MoE • Dùng chung Gemini API Key.',
+    isImplemented: true,
+    badge: 'Nhanh',
+  ),
+  gemma4_31b(
+    id: 'gemma-4-31b-it',
+    name: 'Gemma 4 31B',
+    provider: 'Google Gemma (Gemini API)',
+    description: 'Gemma 4 31B Dense • Dịch ngữ cảnh tốt, dùng chung Gemini API Key.',
+    isImplemented: true,
+    badge: 'Mạnh',
   ),
   grokApi(
     id: 'grok-api',
@@ -54,21 +62,40 @@ enum TranslationModel {
 
 enum InpaintStrategy {
   coreGraphicsSmartFill(
-    title: 'CoreImage / CoreGraphics (Nhanh trên iPhone)',
-    subtitle: 'Tự lấy mẫu màu viền quanh chữ để xoá sạch bóng thoại & đè chữ ngay.',
+    id: 'coregraphics-smart',
+    title: 'CoreImage / CoreGraphics',
+    subtitle: 'Chạy ngay trên iPhone • Xoá bóng thoại & nét chữ trên tranh.',
+    isImplemented: true,
+    badge: 'Nhanh',
+  ),
+  miganCoreMl(
+    id: 'migan-coreml',
+    title: 'MI-GAN CoreML',
+    subtitle: 'Model AI trên iPhone (~13 MB) • Tái tạo nền tranh & sóng biển tự nhiên.',
+    isImplemented: true,
+    badge: 'AI 13MB',
   ),
   lamaCoreMl(
-    title: 'LaMa / MI-GAN CoreML (Dự phòng mở rộng)',
-    subtitle: 'Để dành cho giai đoạn sau nếu cần tái tạo nền vẽ phức tạp.',
+    id: 'lama-coreml',
+    title: 'LaMa CoreML',
+    subtitle: 'Tái tạo nền screentone/tranh phức tạp (~200 MB, chưa tích hợp).',
+    isImplemented: false,
+    badge: 'Chưa thiết kế',
   );
 
   const InpaintStrategy({
+    required this.id,
     required this.title,
     required this.subtitle,
+    required this.isImplemented,
+    required this.badge,
   });
 
+  final String id;
   final String title;
   final String subtitle;
+  final bool isImplemented;
+  final String badge;
 }
 
 enum BrowserViewMode {
@@ -155,6 +182,7 @@ class AppSettingsState extends ChangeNotifier {
 
   // Typesetting & Gemini settings
   double translatedFontSize = 14.0;
+  String translatedFontName = 'system';
   String translationStyle = 'Tự nhiên (Truyện tranh)';
   String geminiApiKey = '';
 
@@ -174,9 +202,18 @@ class AppSettingsState extends ChangeNotifier {
           break;
         }
       }
+      final inpaintId = map['inpaintModelId'] as String?;
+      for (final inp in InpaintStrategy.values) {
+        if (inp.id == inpaintId && inp.isImplemented) {
+          inpaintStrategy = inp;
+          break;
+        }
+      }
       translationStyle = (map['translationStyle'] as String?) ?? translationStyle;
       translatedFontSize =
           (map['translatedFontSize'] as num?)?.toDouble() ?? translatedFontSize;
+      translatedFontName =
+          (map['translatedFontName'] as String?) ?? translatedFontName;
       useAppleVisionOcr = (map['useAppleVisionOcr'] as bool?) ?? useAppleVisionOcr;
       verticalMangaText = (map['verticalMangaText'] as bool?) ?? verticalMangaText;
       groupSpeechBubbles =
@@ -209,8 +246,10 @@ class AppSettingsState extends ChangeNotifier {
 
     return {
       'selectedModelId': selectedModel.id,
+      'inpaintModelId': inpaintStrategy.id,
       'translationStyle': translationStyle,
       'translatedFontSize': translatedFontSize,
+      'translatedFontName': translatedFontName,
       'useAppleVisionOcr': useAppleVisionOcr,
       'verticalMangaText': verticalMangaText,
       'groupSpeechBubbles': groupSpeechBubbles,
@@ -237,8 +276,14 @@ class AppSettingsState extends ChangeNotifier {
   }
 
   void setInpaintStrategy(InpaintStrategy strategy) {
+    if (!strategy.isImplemented) return;
     inpaintStrategy = strategy;
-    notifyListeners();
+    _persist();
+  }
+
+  void setTranslatedFontName(String value) {
+    translatedFontName = value.trim().isEmpty ? 'system' : value.trim();
+    _persist();
   }
 
   void setUseAppleVisionOcr(bool value) {

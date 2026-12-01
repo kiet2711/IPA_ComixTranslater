@@ -1,32 +1,46 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:truyen_translator/main.dart';
+import 'package:truyen_translator/screens/settings_screen.dart';
 
 void main() {
-  testWidgets('App shell renders compact browser, immersive toggle and viewport translate button',
+  testWidgets('App shell renders compact browser, streamlined settings and viewport translate button',
       (WidgetTester tester) async {
     await tester.pumpWidget(const TruyenTranslatorApp());
 
     // Start page in Browser tab
     expect(find.text('Trình duyệt'), findsOneWidget);
     expect(find.text('Dấu trang'), findsOneWidget);
-    expect(find.text('AI & Bộ lọc'), findsOneWidget);
+    expect(find.text('Cài đặt'), findsOneWidget);
     expect(find.text('Mở nhanh trang truyện'), findsOneWidget);
 
-    // Switch to Settings tab and verify OCR + Gemini + placeholder models
-    await tester.tap(find.text('AI & Bộ lọc'));
+    // Switch to streamlined Settings tab
+    await tester.tap(find.text('Cài đặt').last);
     await tester.pumpAndSettle();
 
-    expect(find.text('Apple Vision OCR (VNRecognizeTextRequest)'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Grok API'),
-      250,
-      scrollable: find.byType(Scrollable).last,
-    );
+    expect(find.text('Gemini API Key'), findsOneWidget);
+    expect(find.text('Chọn Model dịch'), findsOneWidget);
+    expect(find.text('Chọn Model xoá nền'), findsOneWidget);
     expect(find.text('Gemini 3.5 Flash-Lite'), findsOneWidget);
     expect(find.text('Gemini 3.1 Flash-Lite'), findsOneWidget);
-    expect(find.text('Gemma (2 models)'), findsOneWidget);
+    expect(find.text('Gemma 4 26B'), findsOneWidget);
+    expect(find.text('Gemma 4 31B'), findsOneWidget);
     expect(find.text('Grok API'), findsOneWidget);
+    expect(find.text('CoreImage / CoreGraphics'), findsOneWidget);
+    expect(find.text('MI-GAN CoreML'), findsOneWidget);
+    expect(find.text('AI 13MB'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Font chữ'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('Font chữ'), findsOneWidget);
 
     // Switch to Bookmarks tab and open MangaDex
     await tester.tap(find.text('Dấu trang'));

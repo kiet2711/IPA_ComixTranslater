@@ -14,7 +14,7 @@ enum GeminiError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingApiKey:
-            return "Chưa có Gemini API Key. Hãy nhập key trong tab AI & Bộ lọc."
+            return "Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt."
         case .invalidUrl:
             return "URL Gemini API không hợp lệ."
         case .httpError(let code, let body):
@@ -152,7 +152,7 @@ final class GeminiTranslateService {
                 ["parts": [["text": "Reply with OK only."]]]
             ],
             "generationConfig": [
-                "maxOutputTokens": 8
+                "maxOutputTokens": 64
             ]
         ]
 
@@ -178,7 +178,10 @@ final class GeminiTranslateService {
 
     private func allowedModelId(_ raw: String) -> String {
         switch raw {
-        case "gemini-3.5-flash-lite", "gemini-3.1-flash-lite":
+        case "gemini-3.5-flash-lite",
+             "gemini-3.1-flash-lite",
+             "gemma-4-26b-a4b-it",
+             "gemma-4-31b-it":
             return raw
         default:
             return "gemini-3.5-flash-lite"
@@ -200,14 +203,23 @@ final class GeminiTranslateService {
               let first = candidates.first,
               let content = first["content"] as? [String: Any],
               let parts = content["parts"] as? [[String: Any]],
-              let rawText = parts.first?["text"] as? String else {
+              let rawText = (parts.last { ($0["thought"] as? Bool) != true }?["text"] as? String)
+                ?? (parts.last?["text"] as? String) else {
             throw GeminiError.invalidResponse("Không tìm thấy candidates.content.parts.text")
         }
 
-        let cleaned = rawText
+        var cleaned = rawText
             .replacingOccurrences(of: "```json", with: "")
             .replacingOccurrences(of: "```", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Extract JSON array cleanly if any preamble/thinking text remains around [...]
+        if !cleaned.hasPrefix("[") && !cleaned.hasPrefix("{"),
+           let startIdx = cleaned.firstIndex(of: "["),
+           let endIdx = cleaned.lastIndex(of: "]"),
+           startIdx <= endIdx {
+            cleaned = String(cleaned[startIdx...endIdx])
+        }
 
         guard let jsonData = cleaned.data(using: .utf8) else {
             throw GeminiError.invalidResponse("Không đọc được UTF-8 JSON")

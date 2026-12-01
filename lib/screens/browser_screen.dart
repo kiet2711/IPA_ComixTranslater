@@ -224,7 +224,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
     if (widget.settings.geminiApiKey.trim().isEmpty) {
       _showTranslateErrorSnackBar(
-        'Chưa có Gemini API Key. Hãy nhập key trong tab AI & Bộ lọc.',
+        'Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.',
       );
       return;
     }
@@ -1112,7 +1112,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Trình duyệt Dịch Truyện iOS 18+',
+                          'Trình duyệt Dịch Truyện',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 16.5,

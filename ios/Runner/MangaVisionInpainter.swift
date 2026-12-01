@@ -112,9 +112,11 @@ final class MangaVisionInpainter {
     func translateSnapshotUIImage(
         _ uiImage: UIImage,
         modelId: String,
+        inpaintModelId: String = "coregraphics-smart",
         apiKey: String,
         translationStyle: String,
         fontSizeScale: Double,
+        fontName: String,
         verticalMangaText: Bool,
         groupSpeechBubbles: Bool,
         completion: @escaping (Result<(Data, Int, [TranslatedBubblePair]), Error>) -> Void
@@ -161,7 +163,9 @@ final class MangaVisionInpainter {
                                 cgImage: cgImage,
                                 clusters: clusters,
                                 translations: translatedMap,
-                                preferredPtSize: fontSizeScale
+                                inpaintModelId: inpaintModelId,
+                                preferredPtSize: fontSizeScale,
+                                fontName: fontName
                             ), let outData = rendered.jpegData(compressionQuality: 0.92) else {
                                 completion(.failure(MangaPipelineError.invalidImageData))
                                 return
@@ -321,7 +325,9 @@ final class MangaVisionInpainter {
         cgImage: CGImage,
         clusters: [TextCluster],
         translations: [Int: String],
-        preferredPtSize: Double
+        inpaintModelId: String,
+        preferredPtSize: Double,
+        fontName: String
     ) -> UIImage? {
         let width = cgImage.width
         let height = cgImage.height
@@ -353,22 +359,41 @@ final class MangaVisionInpainter {
             let analysis = Self.analyzePerimeter(buffer: pixelBuffer, imgW: width, imgH: height, box: cluster.box)
             bubbleAnalyses[cluster.id] = analysis
 
-            if analysis.isUniformBubble {
-                Self.fillUniformBubble(
+            var handledByMigan = false
+            if inpaintModelId == "migan-coreml" {
+                let avgLum = analysis.samples.isEmpty
+                    ? Int(analysis.luminance * 255)
+                    : analysis.samples.map(\.lum).reduce(0, +) / analysis.samples.count
+                let simpleSamples = analysis.samples.map { (r: $0.r, g: $0.g, b: $0.b) }
+                handledByMigan = MIGANCoreMLInpainter.shared.inpaintRegion(
                     buffer: &pixelBuffer,
                     imgW: width,
                     imgH: height,
                     box: cluster.box,
-                    bg: analysis.medianRgb
+                    isUniformBubble: analysis.isUniformBubble,
+                    perimeterAvgLum: avgLum,
+                    perimeterSamples: simpleSamples
                 )
-            } else {
-                Self.diffusionInpaintTextStrokes(
-                    buffer: &pixelBuffer,
-                    imgW: width,
-                    imgH: height,
-                    box: cluster.box,
-                    perimeterSamples: analysis.samples
-                )
+            }
+
+            if !handledByMigan {
+                if analysis.isUniformBubble {
+                    Self.fillUniformBubble(
+                        buffer: &pixelBuffer,
+                        imgW: width,
+                        imgH: height,
+                        box: cluster.box,
+                        bg: analysis.medianRgb
+                    )
+                } else {
+                    Self.diffusionInpaintTextStrokes(
+                        buffer: &pixelBuffer,
+                        imgW: width,
+                        imgH: height,
+                        box: cluster.box,
+                        perimeterSamples: analysis.samples
+                    )
+                }
             }
         }
 
@@ -424,6 +449,7 @@ final class MangaVisionInpainter {
                     text: viText,
                     in: drawRect,
                     preferredFontSize: baseFontSize,
+                    fontName: fontName,
                     isUniformBubble: analysis.isUniformBubble,
                     isLightBackground: analysis.luminance > 0.52
                 )
@@ -743,10 +769,37 @@ final class MangaVisionInpainter {
         )
     }
 
+    private static func resolveFont(named rawName: String, size: CGFloat) -> UIFont {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name == "system" {
+            return UIFont.systemFont(ofSize: size, weight: .bold)
+        }
+        if name == "rounded" {
+            let base = UIFont.systemFont(ofSize: size, weight: .bold)
+            if let desc = base.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return base
+        }
+        if let direct = UIFont(name: name, size: size) {
+            return direct
+        }
+        let familyFonts = UIFont.fontNames(forFamilyName: name)
+        if let boldMatch = familyFonts.first(where: { $0.localizedCaseInsensitiveContains("Bold") }),
+           let f = UIFont(name: boldMatch, size: size) {
+            return f
+        }
+        if let first = familyFonts.first, let f = UIFont(name: first, size: size) {
+            return f
+        }
+        return UIFont.systemFont(ofSize: size, weight: .bold)
+    }
+
     private static func drawFittedVietnameseText(
         text: String,
         in rect: CGRect,
         preferredFontSize: CGFloat,
+        fontName: String,
         isUniformBubble: Bool,
         isLightBackground: Bool
     ) {
@@ -757,8 +810,6 @@ final class MangaVisionInpainter {
         paragraph.lineBreakMode = .byWordWrapping
         paragraph.lineHeightMultiple = 1.06
 
-        // On uniform white bubbles: crisp black text.
-        // Over artwork/waves (non-uniform): crisp white text with clean dark outline stroke!
         let fillColor: UIColor
         let outlineColor: UIColor?
         if isUniformBubble {
@@ -771,15 +822,14 @@ final class MangaVisionInpainter {
             outlineColor = UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 0.96)
         }
 
-        // Fit font size cleanly to rect height without any buggy width-based minimum floor!
         let minFontSize: CGFloat = 11.0
         var fontSize = max(minFontSize, min(preferredFontSize * 1.15, rect.height * 0.72))
 
-        var chosenFont = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+        var chosenFont = resolveFont(named: fontName, size: fontSize)
         var chosenBounds = CGRect.zero
 
         while fontSize >= minFontSize {
-            let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+            let font = resolveFont(named: fontName, size: fontSize)
             let measureAttr = NSAttributedString(
                 string: text,
                 attributes: [

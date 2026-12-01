@@ -18,6 +18,8 @@
 		AB1000031CF9000F007C117D /* GeminiTranslateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000031CF9000F007C117D /* GeminiTranslateService.swift */; };
 		AB1000041CF9000F007C117D /* MangaVisionInpainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */; };
 		AB1000051CF9000F007C117D /* MangaWebViewPlatformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */; };
+		AB1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */; };
+		AB1000071CF9000F007C117D /* MIGAN.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000071CF9000F007C117D /* MIGAN.mlpackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -69,6 +71,8 @@
 		AA1000031CF9000F007C117D /* GeminiTranslateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiTranslateService.swift; sourceTree = "<group>"; };
 		AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaVisionInpainter.swift; sourceTree = "<group>"; };
 		AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaWebViewPlatformView.swift; sourceTree = "<group>"; };
+		AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIGANCoreMLInpainter.swift; sourceTree = "<group>"; };
+		AA1000071CF9000F007C117D /* MIGAN.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = MIGAN.mlpackage; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -139,6 +143,8 @@
 				AA1000031CF9000F007C117D /* GeminiTranslateService.swift */,
 				AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */,
 				AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */,
+				AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */,
+				AA1000071CF9000F007C117D /* MIGAN.mlpackage */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -304,6 +310,8 @@
 				AB1000031CF9000F007C117D /* GeminiTranslateService.swift in Sources */,
 				AB1000041CF9000F007C117D /* MangaVisionInpainter.swift in Sources */,
 				AB1000051CF9000F007C117D /* MangaWebViewPlatformView.swift in Sources */,
+				AB1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift in Sources */,
+				AB1000071CF9000F007C117D /* MIGAN.mlpackage in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

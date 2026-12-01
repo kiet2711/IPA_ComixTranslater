@@ -16,8 +16,10 @@ final class MangaNativeConfig {
     private let keychainAccount = "gemini"
 
     var selectedModelId: String = "gemini-3.5-flash-lite"
+    var inpaintModelId: String = "coregraphics-smart"
     var translationStyle: String = "Tự nhiên (Truyện tranh)"
     var translatedFontSize: Double = 14.0
+    var translatedFontName: String = "system"
     var useAppleVisionOcr: Bool = true
     var verticalMangaText: Bool = true
     var groupSpeechBubbles: Bool = true
@@ -32,10 +34,12 @@ final class MangaNativeConfig {
 
     func load() {
         if let m = defaults.string(forKey: "tt_model_id") { selectedModelId = m }
+        if let inp = defaults.string(forKey: "tt_inpaint_model") { inpaintModelId = inp }
         if let s = defaults.string(forKey: "tt_style") { translationStyle = s }
         if defaults.object(forKey: "tt_font_size") != nil {
             translatedFontSize = defaults.double(forKey: "tt_font_size")
         }
+        if let fn = defaults.string(forKey: "tt_font_name") { translatedFontName = fn }
         if defaults.object(forKey: "tt_vision_ocr") != nil {
             useAppleVisionOcr = defaults.bool(forKey: "tt_vision_ocr")
         }
@@ -74,6 +78,10 @@ final class MangaNativeConfig {
             selectedModelId = m
             defaults.set(m, forKey: "tt_model_id")
         }
+        if let inp = dict["inpaintModelId"] as? String {
+            inpaintModelId = inp
+            defaults.set(inp, forKey: "tt_inpaint_model")
+        }
         if let s = dict["translationStyle"] as? String {
             translationStyle = s
             defaults.set(s, forKey: "tt_style")
@@ -81,6 +89,10 @@ final class MangaNativeConfig {
         if let f = dict["translatedFontSize"] as? Double {
             translatedFontSize = f
             defaults.set(f, forKey: "tt_font_size")
+        }
+        if let fn = dict["translatedFontName"] as? String {
+            translatedFontName = fn
+            defaults.set(fn, forKey: "tt_font_name")
         }
         if let v = dict["useAppleVisionOcr"] as? Bool {
             useAppleVisionOcr = v
@@ -131,8 +143,10 @@ final class MangaNativeConfig {
     func toDictionary() -> [String: Any] {
         return [
             "selectedModelId": selectedModelId,
+            "inpaintModelId": inpaintModelId,
             "translationStyle": translationStyle,
             "translatedFontSize": translatedFontSize,
+            "translatedFontName": translatedFontName,
             "useAppleVisionOcr": useAppleVisionOcr,
             "verticalMangaText": verticalMangaText,
             "groupSpeechBubbles": groupSpeechBubbles,
@@ -226,15 +240,17 @@ final class MangaNativeChannelHandler {
                     return
                 }
                 guard !cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab AI & Bộ lọc.", details: nil))
+                    result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.", details: nil))
                     return
                 }
                 MangaVisionInpainter.shared.translateSnapshotUIImage(
                     uiImage,
                     modelId: cfg.selectedModelId,
+                    inpaintModelId: cfg.inpaintModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
                     fontSizeScale: cfg.translatedFontSize,
+                    fontName: cfg.translatedFontName,
                     verticalMangaText: cfg.verticalMangaText,
                     groupSpeechBubbles: cfg.groupSpeechBubbles
                 ) { res in
@@ -515,7 +531,7 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
             return
         }
         guard !cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab AI & Bộ lọc.", details: nil))
+            result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.", details: nil))
             return
         }
 
@@ -563,9 +579,11 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
                 MangaVisionInpainter.shared.translateSnapshotUIImage(
                     image,
                     modelId: cfg.selectedModelId,
+                    inpaintModelId: cfg.inpaintModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
                     fontSizeScale: cfg.translatedFontSize,
+                    fontName: cfg.translatedFontName,
                     verticalMangaText: cfg.verticalMangaText,
                     groupSpeechBubbles: cfg.groupSpeechBubbles
                 ) { transRes in
