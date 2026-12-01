@@ -1,0 +1,297 @@
+import Foundation
+
+/// JavaScript injected into WKWebView to:
+/// 1) Temporarily hide headers/navs/footers/sticky/fixed overlays for clean WKWebView snapshots.
+/// 2) Compute the visible bounding rect of the center comic area inside the viewport.
+/// 3) Extract center-column comic images for the optional "Ảnh giữa" clean reader tab.
+enum MangaPageScript {
+
+    static let script: String = """
+    (function() {
+      if (window.__ttInitialized) return;
+      window.__ttInitialized = true;
+
+      const TT_STATE = {
+        ignoreHeaderFooterNav: true,
+        centerColumnOnly: true,
+        filterSmallIcons: true,
+        hiddenBackup: []
+      };
+
+      const IGNORE_ANCESTOR_REGEX = /(^|[-_\\s])(header|navbar|nav-bar|top-bar|topbar|footer|sidebar|side-bar|comment|comments|disqus|fb-comments|related|recommend|suggest|widget|promo|sponsor|social|share|breadcrumb|pagination|menu|modal-ad|popup)([-_\\s]|$)/i;
+      const COMIC_HINT_REGEX = /(reading-content|chapter-content|chapter_content|reader|viewer|comic|manga|webtoon|page-break|chapter-img|wp-manga|container-chapter)/i;
+      const BAD_IMAGE_REGEX = /(logo|avatar|icon|favicon|spinner|loading|placeholder|blank\\.gif|1x1|pixel|doubleclick|googlesyndication|adserver|banner)/i;
+
+      function postBridge(payload) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
+            window.webkit.messageHandlers.mangaBridge.postMessage(payload);
+          }
+        } catch (e) {}
+      }
+
+      function resolveImageUrl(img) {
+        const attrs = [
+          'data-src',
+          'data-original',
+          'data-lazy-src',
+          'data-url',
+          'data-cfsrc',
+          'data-echo',
+          'data-img',
+          'src'
+        ];
+        for (const attr of attrs) {
+          const val = img.getAttribute(attr);
+          if (!val) continue;
+          const trimmed = val.trim();
+          if (!trimmed || trimmed.startsWith('data:image/gif') || trimmed.startsWith('data:image/svg')) {
+            continue;
+          }
+          if (BAD_IMAGE_REGEX.test(trimmed) && attr !== 'src') continue;
+          try {
+            return new URL(trimmed, location.href).href;
+          } catch (_) {}
+        }
+        return img.currentSrc || img.src || '';
+      }
+
+      function isInIgnoredZone(el) {
+        if (!TT_STATE.ignoreHeaderFooterNav) return false;
+        let cur = el.parentElement;
+        while (cur && cur !== document.body) {
+          const tag = cur.tagName;
+          if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER' || tag === 'ASIDE') {
+            return true;
+          }
+          const role = (cur.getAttribute('role') || '').toLowerCase();
+          if (role === 'banner' || role === 'navigation' || role === 'contentinfo') {
+            return true;
+          }
+          const idClass = (cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '');
+          if (COMIC_HINT_REGEX.test(idClass)) {
+            return false;
+          }
+          if (IGNORE_ANCESTOR_REGEX.test(idClass)) {
+            return true;
+          }
+          cur = cur.parentElement;
+        }
+        return false;
+      }
+
+      function isVisibleElement(el, rect) {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) {
+          return false;
+        }
+        return rect.width > 10 && rect.height > 10;
+      }
+
+      function collectComicCandidates() {
+        const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+        const allImgs = Array.from(document.querySelectorAll('img'));
+        const candidates = [];
+
+        for (const img of allImgs) {
+          const rect = img.getBoundingClientRect();
+          if (!isVisibleElement(img, rect)) continue;
+          if (isInIgnoredZone(img)) continue;
+
+          const url = resolveImageUrl(img);
+          if (!url || (!url.startsWith('http') && !url.startsWith('data:image/'))) continue;
+          if (BAD_IMAGE_REGEX.test(url)) continue;
+
+          const natW = img.naturalWidth || rect.width;
+          const natH = img.naturalHeight || rect.height;
+
+          if (TT_STATE.filterSmallIcons) {
+            const minWidth = Math.min(220, vw * 0.44);
+            if (rect.width < minWidth && natW < 280) continue;
+            if (rect.height < 65 && natH < 90) continue;
+            const ratio = rect.width / Math.max(rect.height, 1);
+            if (ratio > 4.2 && rect.height < 160) continue;
+          }
+
+          if (TT_STATE.centerColumnOnly) {
+            const imgCenter = rect.left + rect.width / 2;
+            const pageCenter = vw / 2;
+            if (Math.abs(imgCenter - pageCenter) > vw * 0.28) continue;
+            if (rect.width < vw * 0.40) continue;
+          }
+
+          candidates.push({
+            img,
+            url,
+            rect,
+            natW: Math.round(natW),
+            natH: Math.round(natH),
+            topDoc: rect.top + window.scrollY
+          });
+        }
+
+        candidates.sort((a, b) => a.topDoc - b.topDoc);
+        return candidates;
+      }
+
+      function extractCenterComicImages() {
+        const candidates = collectComicCandidates();
+        const payloadList = candidates.map((c, idx) => ({
+          id: 'tt_' + idx + '_' + Math.abs(hashStr(c.url)),
+          index: idx + 1,
+          url: c.url,
+          width: c.natW,
+          height: c.natH
+        }));
+
+        postBridge({
+          type: 'extractedImages',
+          images: payloadList,
+          pageUrl: location.href,
+          title: document.title || ''
+        });
+        return payloadList;
+      }
+
+      function hashStr(str) {
+        let h = 0;
+        for (let i = 0; i < str.length; i++) {
+          h = ((h << 5) - h) + str.charCodeAt(i);
+          h |= 0;
+        }
+        return h;
+      }
+
+      function shouldHideForCleanSnapshot(el) {
+        if (!el || el === document.documentElement || el === document.body) return false;
+        const tag = el.tagName;
+        if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER' || tag === 'ASIDE') {
+          return true;
+        }
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        if (role === 'banner' || role === 'navigation' || role === 'contentinfo') {
+          return true;
+        }
+        const style = getComputedStyle(el);
+        if (style.position === 'fixed' || style.position === 'sticky') {
+          // Only hide sticky/fixed bars/overlays, never a main reader wrapper containing comic images
+          const rect = el.getBoundingClientRect();
+          if (rect.height < window.innerHeight * 0.45 || !el.querySelector('img')) {
+            return true;
+          }
+        }
+        const idClass = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
+        if (!COMIC_HINT_REGEX.test(idClass) && IGNORE_ANCESTOR_REGEX.test(idClass)) {
+          if (!el.querySelector('img[width]') && el.getBoundingClientRect().height < window.innerHeight * 0.4) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function prepareCleanSnapshot() {
+        restoreAfterSnapshot();
+        const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 650;
+
+        // 1. Temporarily hide headers/navs/fixed bars without changing layout or scrollY
+        if (TT_STATE.ignoreHeaderFooterNav && document.body) {
+          const allEls = document.body.querySelectorAll('*');
+          for (const el of allEls) {
+            if (shouldHideForCleanSnapshot(el)) {
+              TT_STATE.hiddenBackup.push({
+                el: el,
+                visibility: el.style.visibility,
+                opacity: el.style.opacity
+              });
+              el.style.visibility = 'hidden';
+              el.style.opacity = '0';
+            }
+          }
+        }
+
+        // 2. Compute clean visible bounding rect of center comic panels in viewport
+        const candidates = collectComicCandidates();
+        let minX = vw;
+        let minY = vh;
+        let maxX = 0;
+        let maxY = 0;
+        let foundVisibleComic = false;
+
+        for (const c of candidates) {
+          const r = c.img.getBoundingClientRect();
+          const ix1 = Math.max(0, r.left);
+          const iy1 = Math.max(0, r.top);
+          const ix2 = Math.min(vw, r.right);
+          const iy2 = Math.min(vh, r.bottom);
+          if (ix2 - ix1 > 40 && iy2 - iy1 > 40) {
+            foundVisibleComic = true;
+            minX = Math.min(minX, ix1);
+            minY = Math.min(minY, iy1);
+            maxX = Math.max(maxX, ix2);
+            maxY = Math.max(maxY, iy2);
+          }
+        }
+
+        if (foundVisibleComic && (maxX - minX) >= 80 && (maxY - minY) >= 80) {
+          return {
+            x: Math.floor(minX),
+            y: Math.floor(minY),
+            width: Math.ceil(maxX - minX),
+            height: Math.ceil(maxY - minY),
+            croppedToComic: true
+          };
+        }
+
+        return {
+          x: 0,
+          y: 0,
+          width: vw,
+          height: vh,
+          croppedToComic: false
+        };
+      }
+
+      function restoreAfterSnapshot() {
+        for (const item of TT_STATE.hiddenBackup) {
+          item.el.style.visibility = item.visibility;
+          item.el.style.opacity = item.opacity;
+        }
+        TT_STATE.hiddenBackup = [];
+      }
+
+      window.__ttApi = {
+        rescan: function(opts) {
+          if (opts) {
+            if (typeof opts.ignoreHeaderFooterNav === 'boolean') TT_STATE.ignoreHeaderFooterNav = opts.ignoreHeaderFooterNav;
+            if (typeof opts.centerColumnOnly === 'boolean') TT_STATE.centerColumnOnly = opts.centerColumnOnly;
+            if (typeof opts.filterSmallIcons === 'boolean') TT_STATE.filterSmallIcons = opts.filterSmallIcons;
+          }
+          return extractCenterComicImages();
+        },
+        prepareCleanSnapshot: prepareCleanSnapshot,
+        restoreAfterSnapshot: restoreAfterSnapshot
+      };
+
+      let scanTimer = null;
+      function scheduleRescan() {
+        if (scanTimer) clearTimeout(scanTimer);
+        scanTimer = setTimeout(extractCenterComicImages, 450);
+      }
+
+      window.addEventListener('load', scheduleRescan);
+      document.addEventListener('scroll', scheduleRescan, { passive: true });
+      if (typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver(scheduleRescan);
+        if (document.body) {
+          obs.observe(document.body, { childList: true, subtree: true });
+        } else {
+          document.addEventListener('DOMContentLoaded', function() {
+            if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+          }, { once: true });
+        }
+      }
+      setTimeout(extractCenterComicImages, 600);
+    })();
+    """
+}
