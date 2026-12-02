@@ -207,13 +207,92 @@ enum MangaPageScript {
         return false;
       }
 
-      function prepareCleanSnapshot() {
-        restoreAfterSnapshot();
+      function findPrimaryScrollTarget() {
+        const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 650;
+        const root = document.scrollingElement || document.documentElement || document.body;
+        const rootOverflow = root ? (root.scrollHeight - vh) : 0;
+        if (rootOverflow >= 120) {
+          return { el: root, isWindow: true, vh: vh, vw: vw };
+        }
+        const candidates = document.querySelectorAll('div, main, section, article');
+        let best = null;
+        let bestOverflow = 0;
+        for (const el of candidates) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width < vw * 0.55 || rect.height < vh * 0.5) continue;
+          const style = getComputedStyle(el);
+          if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue;
+          const overflow = el.scrollHeight - el.clientHeight;
+          if (overflow > bestOverflow) {
+            bestOverflow = overflow;
+            best = el;
+          }
+        }
+        if (best && bestOverflow > 120) {
+          return { el: best, isWindow: false, vh: best.clientHeight || vh, vw: vw };
+        }
+        return { el: root || document.body, isWindow: true, vh: vh, vw: vw };
+      }
+
+      function getScrollMetrics() {
+        const t = findPrimaryScrollTarget();
+        const scrollY = t.isWindow ? (window.scrollY || window.pageYOffset || (t.el ? t.el.scrollTop : 0) || 0) : (t.el ? t.el.scrollTop : 0);
+        const scrollHeight = t.el ? t.el.scrollHeight : (document.documentElement.scrollHeight || t.vh);
+        const maxScrollY = Math.max(0, scrollHeight - t.vh);
+        return {
+          scrollY: scrollY,
+          scrollHeight: scrollHeight,
+          viewportW: t.vw,
+          viewportH: t.vh,
+          maxScrollY: maxScrollY,
+          isWindow: t.isWindow
+        };
+      }
+
+      function scrollToY(targetY) {
+        const t = findPrimaryScrollTarget();
+        const scrollHeight = t.el ? t.el.scrollHeight : (document.documentElement.scrollHeight || t.vh);
+        const maxScrollY = Math.max(0, scrollHeight - t.vh);
+        const clamped = Math.max(0, Math.min(maxScrollY, targetY));
+        if (t.isWindow) {
+          window.scrollTo({ top: clamped, behavior: 'instant' });
+        } else if (t.el) {
+          t.el.scrollTop = clamped;
+        }
+        const actualY = t.isWindow ? (window.scrollY || window.pageYOffset || clamped) : (t.el ? t.el.scrollTop : clamped);
+
+        // Check whether visible comic images in the current viewport have finished decoding
+        let allVisibleImagesLoaded = true;
+        const imgs = document.querySelectorAll('img');
+        for (const img of imgs) {
+          const r = img.getBoundingClientRect();
+          if (r.width < 140 || r.height < 60) continue;
+          if (r.bottom < 0 || r.top > t.vh) continue;
+          const style = getComputedStyle(img);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          if (!img.complete || img.naturalWidth === 0) {
+            allVisibleImagesLoaded = false;
+            break;
+          }
+        }
+        return {
+          scrollY: actualY,
+          maxScrollY: maxScrollY,
+          allVisibleImagesLoaded: allVisibleImagesLoaded
+        };
+      }
+
+      function prepareCleanSnapshot(opts) {
+        const keepHidden = opts && opts.keepHidden === true;
+        if (!keepHidden) {
+          restoreAfterSnapshot();
+        }
         const vw = window.innerWidth || document.documentElement.clientWidth || 390;
         const vh = window.innerHeight || document.documentElement.clientHeight || 650;
 
         // 1. Temporarily hide headers/navs/fixed bars without changing layout or scrollY
-        if (TT_STATE.ignoreHeaderFooterNav && document.body) {
+        if (TT_STATE.ignoreHeaderFooterNav && document.body && TT_STATE.hiddenBackup.length === 0) {
           const allEls = document.body.querySelectorAll('*');
           for (const el of allEls) {
             if (shouldHideForCleanSnapshot(el)) {
@@ -290,7 +369,9 @@ enum MangaPageScript {
           return extractCenterComicImages();
         },
         prepareCleanSnapshot: prepareCleanSnapshot,
-        restoreAfterSnapshot: restoreAfterSnapshot
+        restoreAfterSnapshot: restoreAfterSnapshot,
+        getScrollMetrics: getScrollMetrics,
+        scrollToY: scrollToY
       };
 
       let scanTimer = null;

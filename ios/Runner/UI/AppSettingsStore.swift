@@ -1,0 +1,470 @@
+import Foundation
+import Observation
+import Security
+import SwiftUI
+
+enum TranslationModelOption: String, CaseIterable, Identifiable {
+    case gemini35FlashLite = "gemini-3.5-flash-lite"
+    case gemini31FlashLite = "gemini-3.1-flash-lite"
+    case gemma4_26b = "gemma-4-26b-a4b-it"
+    case gemma4_31b = "gemma-4-31b-it"
+    case appleTranslationOffline = "apple-translation"
+    case grokApi = "grok-api"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gemini35FlashLite: return "Gemini 3.5 Flash-Lite"
+        case .gemini31FlashLite: return "Gemini 3.1 Flash-Lite"
+        case .gemma4_26b: return "Gemma 4 26B"
+        case .gemma4_31b: return "Gemma 4 31B"
+        case .appleTranslationOffline: return "Apple Translation (Offline)"
+        case .grokApi: return "Grok API"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .gemini35FlashLite: return "Mặc định • Tốc độ cao, tối ưu dịch thoại truyện tranh."
+        case .gemini31FlashLite: return "Nhẹ & tiết kiệm chi phí, phù hợp dịch từng khung nhanh."
+        case .gemma4_26b: return "Gemma 4 26B A4B MoE • Dùng chung Gemini API Key."
+        case .gemma4_31b: return "Gemma 4 31B Dense • Dịch ngữ cảnh tốt, dùng chung Gemini API Key."
+        case .appleTranslationOffline: return "Dịch trực tiếp trên iPhone không cần Internet hay API Key."
+        case .grokApi: return "Tạm chưa thiết kế • Sẽ bổ sung sau."
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .gemini35FlashLite: return "Khuyên dùng"
+        case .gemini31FlashLite: return "Ổn định"
+        case .gemma4_26b: return "Nhanh"
+        case .gemma4_31b: return "Mạnh"
+        case .appleTranslationOffline: return "Offline"
+        case .grokApi: return "Sắp có"
+        }
+    }
+
+    var isImplemented: Bool { self != .grokApi }
+    var requiresApiKey: Bool { self != .appleTranslationOffline }
+}
+
+enum OcrEngineOption: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case mangaOcr = "manga-ocr"
+    case ppOcr = "pp-ocr"
+    case brainOcr = "brain-ocr"
+    case appleVision = "apple-vision"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Tự động (Đa ngôn ngữ ANE)"
+        case .mangaOcr: return "Manga-OCR CoreML (Nhật)"
+        case .ppOcr: return "PP-OCRv5 CoreML (Trung / Anh)"
+        case .brainOcr: return "BrainOCR CoreML (Hàn)"
+        case .appleVision: return "Apple Vision"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "Tự chọn Manga-OCR (Nhật), PP-OCRv5 (Trung/Anh), BrainOCR (Hàn) trên CoreML ANE."
+        case .mangaOcr: return "Tích hợp sẵn CoreML KV-Cache đọc chuẩn chữ dọc Nhật & furigana."
+        case .ppOcr: return "Tích hợp sẵn PP-OCRv5 trên ANE đọc nhanh chữ Trung, Anh & chữ ngang."
+        case .brainOcr: return "Tích hợp sẵn BrainOCR trên ANE chuyên đọc truyện Manhwa / Webtoon Hàn."
+        case .appleVision: return "Chỉ dùng OCR tích hợp sẵn của iOS."
+        }
+    }
+}
+
+enum DetectorOption: String, CaseIterable, Identifiable {
+    case hybridAi = "hybrid-ai"
+    case bubbleDetector = "bubble-detector"
+    case comicTextDetector = "comic-text-detector"
+    case visionOnly = "vision-only"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hybridAi: return "AI Toàn diện (RT-DETR + DBNet)"
+        case .bubbleDetector: return "RT-DETR Bubble Detector"
+        case .comicTextDetector: return "Comic Text Detector (Mask)"
+        case .visionOnly: return "Chỉ dùng Apple Vision"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .hybridAi: return "Khuyên dùng"
+        case .bubbleDetector: return "RT-DETR CoreML"
+        case .comicTextDetector: return "Mask 16MB"
+        case .visionOnly: return "Nhẹ"
+        }
+    }
+
+    var isImplemented: Bool { true }
+}
+
+enum InpaintOption: String, CaseIterable, Identifiable {
+    case aotOnnx = "aot-onnx"
+    case miganCoreMl = "migan-coreml"
+    case coreGraphicsSmartFill = "coregraphics-smart"
+    case lamaCoreMl = "lama-coreml"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .aotOnnx: return "AOT CoreML + Auto CG"
+        case .miganCoreMl: return "MI-GAN CoreML"
+        case .coreGraphicsSmartFill: return "CoreGraphics + Rust Diffusion"
+        case .lamaCoreMl: return "LaMa CoreML"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .aotOnnx: return "Khuyên dùng"
+        case .miganCoreMl: return "AI 13MB"
+        case .coreGraphicsSmartFill: return "Nhanh"
+        case .lamaCoreMl: return "Chưa thiết kế"
+        }
+    }
+
+    var isImplemented: Bool { self != .lamaCoreMl }
+}
+
+enum FontPresetOption: String, CaseIterable, Identifiable {
+    case system = "system"
+    case rounded = "rounded"
+    case condensed = "AvenirNextCondensed-DemiBold"
+    case handwritten = "ChalkboardSE-Bold"
+    case comic = "MarkerFelt-Wide"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "Mặc định"
+        case .rounded: return "Chữ tròn"
+        case .condensed: return "Gọn nét"
+        case .handwritten: return "Viết tay"
+        case .comic: return "Truyện tranh"
+        }
+    }
+}
+
+enum OfflineLanguageOption: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case ja = "ja"
+    case ko = "ko"
+    case zhHans = "zh-Hans"
+    case en = "en"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Tự động"
+        case .ja: return "Nhật (JA)"
+        case .ko: return "Hàn (KO)"
+        case .zhHans: return "Trung (ZH)"
+        case .en: return "Anh (EN)"
+        }
+    }
+}
+
+enum BrowserViewMode: String, CaseIterable {
+    case webPage
+    case extractedCenterOnly
+}
+
+struct SitePreset: Identifiable, Codable, Equatable {
+    var id: String { url }
+    let name: String
+    let url: String
+    let sourceLang: String
+    let chapterTitle: String
+    let tag: String
+    let accentHex: UInt32
+
+    var accentColor: Color {
+        let r = Double((accentHex >> 16) & 0xFF) / 255.0
+        let g = Double((accentHex >> 8) & 0xFF) / 255.0
+        let b = Double(accentHex & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+}
+
+struct AdBlockListOption: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let ruleCount: String
+    var enabled: Bool
+}
+
+let kSampleSites: [SitePreset] = [
+    SitePreset(name: "MangaDex", url: "https://mangadex.org/", sourceLang: "Đa ngôn ngữ", chapterTitle: "MangaDex — Đa ngôn ngữ", tag: "Manga", accentHex: 0xFF6740),
+    SitePreset(name: "Naver Webtoon", url: "https://comic.naver.com/webtoon", sourceLang: "Hàn (KR)", chapterTitle: "Naver Webtoon (Hàn)", tag: "Webtoon", accentHex: 0x00C73C),
+    SitePreset(name: "RawKuma", url: "https://rawkuma.net/", sourceLang: "Nhật (JP)", chapterTitle: "RawKuma (Nhật Raw)", tag: "Manga Raw", accentHex: 0x6C63FF),
+    SitePreset(name: "ColaManga", url: "https://www.colamanga.com/", sourceLang: "Trung (ZH)", chapterTitle: "ColaManga (Trung)", tag: "Manhua", accentHex: 0xFF8A3D),
+    SitePreset(name: "Comix.to", url: "https://comix.to/", sourceLang: "Anh / Raw", chapterTitle: "Comix.to (Webtoon & Manga)", tag: "Manga", accentHex: 0x6366F1),
+]
+
+@MainActor
+@Observable
+final class AppSettingsStore {
+
+    static let shared = AppSettingsStore()
+
+    @ObservationIgnored
+    private let defaults = UserDefaults.standard
+    @ObservationIgnored
+    private let keychainService = "com.truyentranslator.apikey"
+    @ObservationIgnored
+    private let keychainAccount = "gemini"
+
+    var selectedModel: TranslationModelOption = .gemini35FlashLite {
+        didSet { defaults.set(selectedModel.rawValue, forKey: "tt_model_id") }
+    }
+    var inpaintStrategy: InpaintOption = .aotOnnx {
+        didSet { defaults.set(inpaintStrategy.rawValue, forKey: "tt_inpaint_model") }
+    }
+    var detectorStrategy: DetectorOption = .hybridAi {
+        didSet { defaults.set(detectorStrategy.rawValue, forKey: "tt_detector_model") }
+    }
+    var ocrEngine: OcrEngineOption = .auto {
+        didSet { defaults.set(ocrEngine.rawValue, forKey: "tt_ocr_engine") }
+    }
+
+    var useAppleVisionOcr: Bool = true {
+        didSet { defaults.set(useAppleVisionOcr, forKey: "tt_vision_ocr") }
+    }
+    var verticalMangaText: Bool = true {
+        didSet { defaults.set(verticalMangaText, forKey: "tt_vertical_manga") }
+    }
+    var groupSpeechBubbles: Bool = true {
+        didSet { defaults.set(groupSpeechBubbles, forKey: "tt_group_bubbles") }
+    }
+
+    var ignoreHeaderFooterNav: Bool = true {
+        didSet { defaults.set(ignoreHeaderFooterNav, forKey: "tt_ignore_header") }
+    }
+    var centerColumnOnly: Bool = true {
+        didSet { defaults.set(centerColumnOnly, forKey: "tt_center_only") }
+    }
+    var filterSmallIconsAndBanners: Bool = true {
+        didSet { defaults.set(filterSmallIconsAndBanners, forKey: "tt_filter_small") }
+    }
+
+    var lockReaderBarsHidden: Bool = false {
+        didSet { defaults.set(lockReaderBarsHidden, forKey: "tt_lock_bars_hidden") }
+    }
+
+    var adBlockEnabled: Bool = true {
+        didSet { defaults.set(adBlockEnabled, forKey: "tt_adblock") }
+    }
+    var easyListEnabled: Bool = true {
+        didSet { defaults.set(easyListEnabled, forKey: "tt_ad_easylist") }
+    }
+    var mangaPopupEnabled: Bool = true {
+        didSet { defaults.set(mangaPopupEnabled, forKey: "tt_ad_popup") }
+    }
+    var cosmeticCssEnabled: Bool = true {
+        didSet { defaults.set(cosmeticCssEnabled, forKey: "tt_ad_cosmetic") }
+    }
+
+    var translationStyle: String = "Tự nhiên (Truyện tranh)" {
+        didSet { defaults.set(translationStyle, forKey: "tt_style") }
+    }
+    var offlineSourceLanguage: String = "auto" {
+        didSet { defaults.set(offlineSourceLanguage, forKey: "tt_offline_src_lang") }
+    }
+    var translatedFontSize: Double = 14.0 {
+        didSet { defaults.set(translatedFontSize, forKey: "tt_font_size") }
+    }
+    var translatedFontName: String = "system" {
+        didSet {
+            let trimmed = translatedFontName.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(trimmed.isEmpty ? "system" : trimmed, forKey: "tt_font_name")
+        }
+    }
+    var autoFontSizeBySource: Bool = true {
+        didSet { defaults.set(autoFontSizeBySource, forKey: "tt_auto_font_size") }
+    }
+    var comicUppercaseDialogue: Bool = true {
+        didSet { defaults.set(comicUppercaseDialogue, forKey: "tt_comic_uppercase") }
+    }
+
+    var geminiApiKey: String = "" {
+        didSet { saveKeychainApiKey(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    var recentHistory: [SitePreset] = []
+
+    var adBlockLists: [AdBlockListOption] {
+        [
+            AdBlockListOption(
+                id: "easylist",
+                title: "EasyList (iOS JSON)",
+                subtitle: "Bộ lọc 45.000 luật mạng CC BY-SA 3.0 biên dịch vào Safari WebKit",
+                ruleCount: "45.000 luật",
+                enabled: easyListEnabled
+            ),
+            AdBlockListOption(
+                id: "manga_popup",
+                title: "Chặn Pop-up & Redirect trang truyện",
+                subtitle: "Ngăn window.open và chuyển hướng sang tab quảng cáo",
+                ruleCount: "Chặn popunder",
+                enabled: mangaPopupEnabled
+            ),
+            AdBlockListOption(
+                id: "cosmetic",
+                title: "Cosmetic CSS Filter",
+                subtitle: "Ẩn khung quảng cáo trống & banner nổi trên trang",
+                ruleCount: "CSS Hider",
+                enabled: cosmeticCssEnabled
+            ),
+        ]
+    }
+
+    func setAdBlockListEnabled(_ id: String, _ enabled: Bool) {
+        switch id {
+        case "easylist": easyListEnabled = enabled
+        case "manga_popup": mangaPopupEnabled = enabled
+        case "cosmetic": cosmeticCssEnabled = enabled
+        default: break
+        }
+    }
+
+    func recordVisitedPage(url: String, title: String) {
+        guard url.hasPrefix("http"), let parsed = URL(string: url), let host = parsed.host else { return }
+        recentHistory.removeAll { $0.url == url }
+        let entry = SitePreset(
+            name: host,
+            url: url,
+            sourceLang: "Tự nhận diện",
+            chapterTitle: title.isEmpty ? host : title,
+            tag: "Gần đây",
+            accentHex: 0x6366F1
+        )
+        recentHistory.insert(entry, at: 0)
+        if recentHistory.count > 20 {
+            recentHistory.removeLast()
+        }
+        if let data = try? JSONEncoder().encode(recentHistory) {
+            defaults.set(data, forKey: "tt_recent_history")
+        }
+    }
+
+    private init() {
+        if let raw = defaults.string(forKey: "tt_model_id"),
+           let opt = TranslationModelOption(rawValue: raw), opt.isImplemented {
+            selectedModel = opt
+        }
+        if let raw = defaults.string(forKey: "tt_inpaint_model"),
+           let opt = InpaintOption(rawValue: raw), opt.isImplemented {
+            inpaintStrategy = opt
+        }
+        if let raw = defaults.string(forKey: "tt_detector_model"),
+           let opt = DetectorOption(rawValue: raw) {
+            detectorStrategy = opt
+        }
+        if let raw = defaults.string(forKey: "tt_ocr_engine"),
+           let opt = OcrEngineOption(rawValue: raw) {
+            ocrEngine = opt
+        }
+        // One-time upgrade from legacy CPU/Vision defaults to bundled CoreML ANE defaults.
+        if !defaults.bool(forKey: "tt_migrated_coreml_v2") {
+            if detectorStrategy == .visionOnly {
+                detectorStrategy = .hybridAi
+            }
+            if inpaintStrategy == .coreGraphicsSmartFill {
+                inpaintStrategy = .aotOnnx
+            }
+            defaults.set(true, forKey: "tt_migrated_coreml_v2")
+        }
+        if let s = defaults.string(forKey: "tt_style") { translationStyle = s }
+        if let osl = defaults.string(forKey: "tt_offline_src_lang") { offlineSourceLanguage = osl }
+        if defaults.object(forKey: "tt_font_size") != nil {
+            translatedFontSize = defaults.double(forKey: "tt_font_size")
+        }
+        if let fn = defaults.string(forKey: "tt_font_name") { translatedFontName = fn }
+        if defaults.object(forKey: "tt_auto_font_size") != nil {
+            autoFontSizeBySource = defaults.bool(forKey: "tt_auto_font_size")
+        }
+        if defaults.object(forKey: "tt_comic_uppercase") != nil {
+            comicUppercaseDialogue = defaults.bool(forKey: "tt_comic_uppercase")
+        }
+        if defaults.object(forKey: "tt_vision_ocr") != nil {
+            useAppleVisionOcr = defaults.bool(forKey: "tt_vision_ocr")
+        }
+        if defaults.object(forKey: "tt_vertical_manga") != nil {
+            verticalMangaText = defaults.bool(forKey: "tt_vertical_manga")
+        }
+        if defaults.object(forKey: "tt_group_bubbles") != nil {
+            groupSpeechBubbles = defaults.bool(forKey: "tt_group_bubbles")
+        }
+        if defaults.object(forKey: "tt_ignore_header") != nil {
+            ignoreHeaderFooterNav = defaults.bool(forKey: "tt_ignore_header")
+        }
+        if defaults.object(forKey: "tt_center_only") != nil {
+            centerColumnOnly = defaults.bool(forKey: "tt_center_only")
+        }
+        if defaults.object(forKey: "tt_filter_small") != nil {
+            filterSmallIconsAndBanners = defaults.bool(forKey: "tt_filter_small")
+        }
+        if defaults.object(forKey: "tt_lock_bars_hidden") != nil {
+            lockReaderBarsHidden = defaults.bool(forKey: "tt_lock_bars_hidden")
+        }
+        if defaults.object(forKey: "tt_adblock") != nil {
+            adBlockEnabled = defaults.bool(forKey: "tt_adblock")
+        }
+        if defaults.object(forKey: "tt_ad_easylist") != nil {
+            easyListEnabled = defaults.bool(forKey: "tt_ad_easylist")
+        }
+        if defaults.object(forKey: "tt_ad_popup") != nil {
+            mangaPopupEnabled = defaults.bool(forKey: "tt_ad_popup")
+        }
+        if defaults.object(forKey: "tt_ad_cosmetic") != nil {
+            cosmeticCssEnabled = defaults.bool(forKey: "tt_ad_cosmetic")
+        }
+        if let histData = defaults.data(forKey: "tt_recent_history"),
+           let decoded = try? JSONDecoder().decode([SitePreset].self, from: histData) {
+            recentHistory = decoded
+        }
+        geminiApiKey = readKeychainApiKey() ?? ""
+    }
+
+    private func saveKeychainApiKey(_ value: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        guard !value.isEmpty else { return }
+        var addQuery = query
+        addQuery[kSecValueData as String] = Data(value.utf8)
+        SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    private func readKeychainApiKey() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}

@@ -25,54 +25,88 @@ enum AdBlockRules {
         return text
     }
 
-    /// Core EasyList + Privacy network rules compiled via WKContentRuleListStore.
-    /// Uses ASCII-only Safari Content Blocker regex syntax.
-    static let easyListJson: String = """
-    [
-      {
-        "trigger": {
-          "url-filter": "^https?://([^/]+\\\\.)?(doubleclick\\\\.net|googlesyndication\\\\.com|googleadservices\\\\.com|adservice\\\\.google\\\\.com|adnxs\\\\.com|rubiconproject\\\\.com|pubmatic\\\\.com|openx\\\\.net|criteo\\\\.com|criteo\\\\.net|taboola\\\\.com|outbrain\\\\.com|mgid\\\\.com|adskeeper\\\\.co\\\\.uk|adskeeper\\\\.com|revcontent\\\\.com|exoclick\\\\.com|exosrv\\\\.com|realsrv\\\\.com|trafficjunky\\\\.net|juicyads\\\\.com|popads\\\\.net|popcash\\\\.net|propellerads\\\\.com|propu\\\\.sh|onclickads\\\\.net|adsterra\\\\.com|highperformanceformat\\\\.com|profitabledisplaycontent\\\\.com|effectivegatecpm\\\\.com|acscdn\\\\.com|a-ads\\\\.com|hilltopads\\\\.net|tsyndicate\\\\.com|magsrv\\\\.com|scorecardresearch\\\\.com|quantserve\\\\.com|hotjar\\\\.com|mc\\\\.yandex\\\\.ru)[/?#:&=]"
-        },
-        "action": { "type": "block" }
-      },
-      {
-        "trigger": {
-          "url-filter": "^https?://([^/]+\\\\.)?(ad|ads|adserver|banner|pop|popup|tracker|tracking)\\\\.[^/]+/.*",
-          "load-type": ["third-party"]
-        },
-        "action": { "type": "block" }
-      },
-      {
-        "trigger": {
-          "url-filter": ".*(/ads/|/adserver/|/pagead/|/popunder|/prebid|/vast\\\\.|/banner_ad|/ad_banner).*",
-          "load-type": ["third-party"],
-          "resource-type": ["script", "image", "raw", "document"]
-        },
-        "action": { "type": "block" }
-      }
+    private static func serializeRules(_ rules: [[String: Any]]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
+    }
+
+    private static let easyListDomains: [String] = [
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+        "adnxs.com", "rubiconproject.com", "pubmatic.com", "openx.net", "criteo.com", "criteo.net",
+        "taboola.com", "outbrain.com", "mgid.com", "adskeeper.co.uk", "adskeeper.com",
+        "revcontent.com", "exoclick.com", "exosrv.com", "realsrv.com", "trafficjunky.net",
+        "juicyads.com", "popads.net", "popcash.net", "propellerads.com", "propu.sh",
+        "onclickads.net", "adsterra.com", "highperformanceformat.com", "profitabledisplaycontent.com",
+        "effectivegatecpm.com", "acscdn.com", "a-ads.com", "hilltopads.net", "tsyndicate.com",
+        "magsrv.com", "scorecardresearch.com", "quantserve.com", "hotjar.com", "mc.yandex.ru"
     ]
-    """
+
+    private static let easyListSubdomains: [String] = [
+        "ad", "ads", "adserver", "banner", "pop", "popup", "tracker", "tracking"
+    ]
+
+    private static let easyListPathFragments: [String] = [
+        "/ads/", "/adserver/", "/pagead/", "/popunder", "/prebid", "/vast.", "/banner_ad", "/ad_banner"
+    ]
+
+    private static let mangaPopupFragments: [String] = [
+        "popunder", "popads", "popcash", "onclick", "monetag", "alwingulla",
+        "glorycat", "waytogrow", "acint", "admaven", "betteradsystem",
+        "adtng", "bidgear", "galaksion", "richpush"
+    ]
+
+    /// Core EasyList + Privacy network rules compiled via WKContentRuleListStore.
+    /// Safari Content Blocker `url-filter` does NOT support `|` alternation, so each
+    /// pattern is emitted as an individual ASCII rule dictionary.
+    static let easyListJson: String = {
+        var rules: [[String: Any]] = easyListDomains.map { domain in
+            let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
+            return [
+                "trigger": ["url-filter": "^https?://([^/]+\\.)?\(escaped)[/?#:&=]"],
+                "action": ["type": "block"],
+            ]
+        }
+        rules.append(contentsOf: easyListSubdomains.map { sub in
+            [
+                "trigger": [
+                    "url-filter": "^https?://([^/]+\\.)?\(sub)\\.[^/]+/.*",
+                    "load-type": ["third-party"],
+                ],
+                "action": ["type": "block"],
+            ]
+        })
+        rules.append(contentsOf: easyListPathFragments.map { frag in
+            let escaped = frag.replacingOccurrences(of: ".", with: "\\.")
+            return [
+                "trigger": [
+                    "url-filter": ".*\(escaped).*",
+                    "load-type": ["third-party"],
+                    "resource-type": ["script", "image", "raw", "document"],
+                ],
+                "action": ["type": "block"],
+            ]
+        })
+        return serializeRules(rules)
+    }()
 
     /// Manga-site popup & redirect blocker rules.
-    static let mangaPopupJson: String = """
-    [
-      {
-        "trigger": {
-          "url-filter": ".*(popunder|popads|popcash|onclick|monetag|alwingulla|glorycat|waytogrow|acint|admaven|betteradsystem|adtng|bidgear|galaksion|richpush).*",
-          "load-type": ["third-party"]
-        },
-        "action": { "type": "block" }
-      },
-      {
-        "trigger": {
-          "url-filter": ".*",
-          "load-type": ["third-party"],
-          "resource-type": ["popup"]
-        },
-        "action": { "type": "block" }
-      }
-    ]
-    """
+    /// Note: Safari Content Blocker syntax does not support "popup" in resource-type or `|` alternation;
+    /// popup/tab blocking is handled additionally via JS window.open + WKUIDelegate.
+    static let mangaPopupJson: String = {
+        let rules: [[String: Any]] = mangaPopupFragments.map { kw in
+            [
+                "trigger": [
+                    "url-filter": ".*\(kw).*",
+                    "load-type": ["third-party"],
+                ],
+                "action": ["type": "block"],
+            ]
+        }
+        return serializeRules(rules)
+    }()
 
     /// Cosmetic CSS selector hiding & window.open/popunder shield injected at documentStart/End.
     static func buildCosmeticScript(blockPopups: Bool, hideEmptyAdBoxes: Bool) -> String {

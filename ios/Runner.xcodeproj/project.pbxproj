@@ -7,34 +7,57 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
-		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
-		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
-		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
-		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
-		AB1000201CF9000F007C117D /* onnxruntime in Frameworks */ = {isa = PBXBuildFile; productRef = AC1000021CF9000F007C117D /* onnxruntime */; };
-		AB1000211CF9000F007C117D /* AOTInpainter.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000211CF9000F007C117D /* AOTInpainter.mlpackage */; };
-		AB1000221CF9000F007C117D /* ComicTextSeg.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000221CF9000F007C117D /* ComicTextSeg.mlpackage */; };
-		AB1000231CF9000F007C117D /* detector-v4-s_int8.onnx in Resources */ = {isa = PBXBuildFile; fileRef = AA1000231CF9000F007C117D /* detector-v4-s_int8.onnx */; };
-		AB1000241CF9000F007C117D /* easylist_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = AA1000241CF9000F007C117D /* easylist_ios.json */; };
-		AB1000251CF9000F007C117D /* easylist_cosmetic_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */; };
+		441C808B294A63AB00263BE6 /* RunnerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 441C807B294A618700263BE6 /* RunnerUITests.swift */; };
+		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
+		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		AB1000011CF9000F007C117D /* AdBlockRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000011CF9000F007C117D /* AdBlockRules.swift */; };
 		AB1000021CF9000F007C117D /* MangaPageScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000021CF9000F007C117D /* MangaPageScript.swift */; };
 		AB1000031CF9000F007C117D /* GeminiTranslateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000031CF9000F007C117D /* GeminiTranslateService.swift */; };
 		AB1000041CF9000F007C117D /* MangaVisionInpainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */; };
-		AB1000051CF9000F007C117D /* MangaWebViewPlatformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */; };
 		AB1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */; };
 		AB1000071CF9000F007C117D /* MIGAN.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000071CF9000F007C117D /* MIGAN.mlpackage */; };
+		AB1000211CF9000F007C117D /* AOTInpainter.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000211CF9000F007C117D /* AOTInpainter.mlpackage */; };
+		AB1000221CF9000F007C117D /* ComicTextSeg.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000221CF9000F007C117D /* ComicTextSeg.mlpackage */; };
+		AB3000011CF9000F007C117D /* MangaOcrEncoder.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000011CF9000F007C117D /* MangaOcrEncoder.mlpackage */; };
+		AB3000021CF9000F007C117D /* MangaOcrCrossKV.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000021CF9000F007C117D /* MangaOcrCrossKV.mlpackage */; };
+		AB3000031CF9000F007C117D /* MangaOcrDecoder.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000031CF9000F007C117D /* MangaOcrDecoder.mlpackage */; };
+		AB3000041CF9000F007C117D /* RTDETRBubbleDetector.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000041CF9000F007C117D /* RTDETRBubbleDetector.mlpackage */; };
+		AB3000051CF9000F007C117D /* PPOCRDet.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000051CF9000F007C117D /* PPOCRDet.mlpackage */; };
+		AB3000061CF9000F007C117D /* PPOCRRec.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000061CF9000F007C117D /* PPOCRRec.mlpackage */; };
+		AB3000071CF9000F007C117D /* BrainOCR.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA3000071CF9000F007C117D /* BrainOCR.mlpackage */; };
+		AB3000081CF9000F007C117D /* manga_ocr_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA3000081CF9000F007C117D /* manga_ocr_vocab.txt */; };
+		AB3000091CF9000F007C117D /* ppocrv5_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA3000091CF9000F007C117D /* ppocrv5_vocab.txt */; };
+		AB3000101CF9000F007C117D /* brainocr_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA3000101CF9000F007C117D /* brainocr_vocab.txt */; };
+		AB1000241CF9000F007C117D /* easylist_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = AA1000241CF9000F007C117D /* easylist_ios.json */; };
+		AB1000251CF9000F007C117D /* easylist_cosmetic_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */; };
 		AB1000261CF9000F007C117D /* OnnxMangaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000261CF9000F007C117D /* OnnxMangaModels.swift */; };
 		AB1000271CF9000F007C117D /* AppleTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000271CF9000F007C117D /* AppleTranslationService.swift */; };
-		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
-		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
-		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
+		AB2000011CF9000F007C117D /* MangaOcrService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000011CF9000F007C117D /* MangaOcrService.swift */; };
+		AB2000021CF9000F007C117D /* FullChapterTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000021CF9000F007C117D /* FullChapterTranslator.swift */; };
+		AB2000031CF9000F007C117D /* MangaCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2000031CF9000F007C117D /* MangaCore.xcframework */; };
+		AB2000041CF9000F007C117D /* LiquidGlassHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000041CF9000F007C117D /* LiquidGlassHelpers.swift */; };
+		AB2000051CF9000F007C117D /* AppSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000051CF9000F007C117D /* AppSettingsStore.swift */; };
+		AB2000061CF9000F007C117D /* MangaWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000061CF9000F007C117D /* MangaWebViewController.swift */; };
+		AB2000071CF9000F007C117D /* TruyenTranslatorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000071CF9000F007C117D /* TruyenTranslatorApp.swift */; };
+		AB2000081CF9000F007C117D /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000081CF9000F007C117D /* MainTabView.swift */; };
+		AB2000091CF9000F007C117D /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000091CF9000F007C117D /* BrowserView.swift */; };
+		AB2000101CF9000F007C117D /* FullChapterReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000101CF9000F007C117D /* FullChapterReaderView.swift */; };
+		AB2000111CF9000F007C117D /* BookmarksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000111CF9000F007C117D /* BookmarksView.swift */; };
+		AB2000121CF9000F007C117D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000121CF9000F007C117D /* SettingsView.swift */; };
+		AB2000131CF9000F007C117D /* AdBlockSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000131CF9000F007C117D /* AdBlockSheetView.swift */; };
+		AB2000141CF9000F007C117D /* ExtractedImagesSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000141CF9000F007C117D /* ExtractedImagesSheetView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		331C8085294A63A400263BE5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 97C146ED1CF9000F007C117D;
+			remoteInfo = Runner;
+		};
+		441C8085294A63A400263BE6 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
 			proxyType = 1;
@@ -57,20 +80,12 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
-		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
+		441C807B294A618700263BE6 /* RunnerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerUITests.swift; sourceTree = "<group>"; };
+		441C8081294A63A400263BE6 /* RunnerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
-		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
-		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
-		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
-		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
-		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		97C146FB1CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -78,16 +93,38 @@
 		AA1000021CF9000F007C117D /* MangaPageScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaPageScript.swift; sourceTree = "<group>"; };
 		AA1000031CF9000F007C117D /* GeminiTranslateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiTranslateService.swift; sourceTree = "<group>"; };
 		AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaVisionInpainter.swift; sourceTree = "<group>"; };
-		AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaWebViewPlatformView.swift; sourceTree = "<group>"; };
 		AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIGANCoreMLInpainter.swift; sourceTree = "<group>"; };
 		AA1000071CF9000F007C117D /* MIGAN.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = MIGAN.mlpackage; sourceTree = "<group>"; };
 		AA1000211CF9000F007C117D /* AOTInpainter.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = AOTInpainter.mlpackage; sourceTree = "<group>"; };
 		AA1000221CF9000F007C117D /* ComicTextSeg.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = ComicTextSeg.mlpackage; sourceTree = "<group>"; };
-		AA1000231CF9000F007C117D /* detector-v4-s_int8.onnx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "detector-v4-s_int8.onnx"; sourceTree = "<group>"; };
+		AA3000011CF9000F007C117D /* MangaOcrEncoder.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = MangaOcrEncoder.mlpackage; sourceTree = "<group>"; };
+		AA3000021CF9000F007C117D /* MangaOcrCrossKV.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = MangaOcrCrossKV.mlpackage; sourceTree = "<group>"; };
+		AA3000031CF9000F007C117D /* MangaOcrDecoder.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = MangaOcrDecoder.mlpackage; sourceTree = "<group>"; };
+		AA3000041CF9000F007C117D /* RTDETRBubbleDetector.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = RTDETRBubbleDetector.mlpackage; sourceTree = "<group>"; };
+		AA3000051CF9000F007C117D /* PPOCRDet.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = PPOCRDet.mlpackage; sourceTree = "<group>"; };
+		AA3000061CF9000F007C117D /* PPOCRRec.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = PPOCRRec.mlpackage; sourceTree = "<group>"; };
+		AA3000071CF9000F007C117D /* BrainOCR.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = BrainOCR.mlpackage; sourceTree = "<group>"; };
+		AA3000081CF9000F007C117D /* manga_ocr_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = manga_ocr_vocab.txt; sourceTree = "<group>"; };
+		AA3000091CF9000F007C117D /* ppocrv5_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ppocrv5_vocab.txt; sourceTree = "<group>"; };
+		AA3000101CF9000F007C117D /* brainocr_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = brainocr_vocab.txt; sourceTree = "<group>"; };
 		AA1000241CF9000F007C117D /* easylist_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = easylist_ios.json; sourceTree = "<group>"; };
 		AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = easylist_cosmetic_ios.json; sourceTree = "<group>"; };
 		AA1000261CF9000F007C117D /* OnnxMangaModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnnxMangaModels.swift; sourceTree = "<group>"; };
 		AA1000271CF9000F007C117D /* AppleTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTranslationService.swift; sourceTree = "<group>"; };
+		AA2000011CF9000F007C117D /* MangaOcrService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaOcrService.swift; sourceTree = "<group>"; };
+		AA2000021CF9000F007C117D /* FullChapterTranslator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullChapterTranslator.swift; sourceTree = "<group>"; };
+		AA2000031CF9000F007C117D /* MangaCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = MangaCore.xcframework; path = Rust/MangaCore.xcframework; sourceTree = "<group>"; };
+		AA2000041CF9000F007C117D /* LiquidGlassHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassHelpers.swift; sourceTree = "<group>"; };
+		AA2000051CF9000F007C117D /* AppSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettingsStore.swift; sourceTree = "<group>"; };
+		AA2000061CF9000F007C117D /* MangaWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaWebViewController.swift; sourceTree = "<group>"; };
+		AA2000071CF9000F007C117D /* TruyenTranslatorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TruyenTranslatorApp.swift; sourceTree = "<group>"; };
+		AA2000081CF9000F007C117D /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
+		AA2000091CF9000F007C117D /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
+		AA2000101CF9000F007C117D /* FullChapterReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullChapterReaderView.swift; sourceTree = "<group>"; };
+		AA2000111CF9000F007C117D /* BookmarksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookmarksView.swift; sourceTree = "<group>"; };
+		AA2000121CF9000F007C117D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AA2000131CF9000F007C117D /* AdBlockSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdBlockSheetView.swift; sourceTree = "<group>"; };
+		AA2000141CF9000F007C117D /* ExtractedImagesSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtractedImagesSheetView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,8 +132,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
-				AB1000201CF9000F007C117D /* onnxruntime in Frameworks */,
+				AB2000031CF9000F007C117D /* MangaCore.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -111,25 +147,21 @@
 			path = RunnerTests;
 			sourceTree = "<group>";
 		};
-		9740EEB11CF90186004384FC /* Flutter */ = {
+		441C8082294A63A400263BE6 /* RunnerUITests */ = {
 			isa = PBXGroup;
 			children = (
-				78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */,
-				3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */,
-				9740EEB21CF90195004384FC /* Debug.xcconfig */,
-				7AFA3C8E1D35360C0083082E /* Release.xcconfig */,
-				9740EEB31CF90195004384FC /* Generated.xcconfig */,
+				441C807B294A618700263BE6 /* RunnerUITests.swift */,
 			);
-			name = Flutter;
+			path = RunnerUITests;
 			sourceTree = "<group>";
 		};
 		97C146E51CF9000F007C117D = {
 			isa = PBXGroup;
 			children = (
-				9740EEB11CF90186004384FC /* Flutter */,
 				97C146F01CF9000F007C117D /* Runner */,
 				97C146EF1CF9000F007C117D /* Products */,
 				331C8082294A63A400263BE5 /* RunnerTests */,
+				441C8082294A63A400263BE6 /* RunnerUITests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -138,6 +170,7 @@
 			children = (
 				97C146EE1CF9000F007C117D /* Runner.app */,
 				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
+				441C8081294A63A400263BE6 /* RunnerUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -145,31 +178,56 @@
 		97C146F01CF9000F007C117D /* Runner */ = {
 			isa = PBXGroup;
 			children = (
-				97C146FA1CF9000F007C117D /* Main.storyboard */,
+				AG2000011CF9000F007C117D /* UI */,
 				97C146FD1CF9000F007C117D /* Assets.xcassets */,
 				97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */,
 				97C147021CF9000F007C117D /* Info.plist */,
-				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
-				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
-				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
-				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				AA1000011CF9000F007C117D /* AdBlockRules.swift */,
 				AA1000021CF9000F007C117D /* MangaPageScript.swift */,
 				AA1000031CF9000F007C117D /* GeminiTranslateService.swift */,
 				AA1000041CF9000F007C117D /* MangaVisionInpainter.swift */,
-				AA1000051CF9000F007C117D /* MangaWebViewPlatformView.swift */,
 				AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */,
+				AA2000011CF9000F007C117D /* MangaOcrService.swift */,
+				AA2000021CF9000F007C117D /* FullChapterTranslator.swift */,
+				AA2000031CF9000F007C117D /* MangaCore.xcframework */,
 				AA1000071CF9000F007C117D /* MIGAN.mlpackage */,
 				AA1000211CF9000F007C117D /* AOTInpainter.mlpackage */,
 				AA1000221CF9000F007C117D /* ComicTextSeg.mlpackage */,
-				AA1000231CF9000F007C117D /* detector-v4-s_int8.onnx */,
+				AA3000011CF9000F007C117D /* MangaOcrEncoder.mlpackage */,
+				AA3000021CF9000F007C117D /* MangaOcrCrossKV.mlpackage */,
+				AA3000031CF9000F007C117D /* MangaOcrDecoder.mlpackage */,
+				AA3000041CF9000F007C117D /* RTDETRBubbleDetector.mlpackage */,
+				AA3000051CF9000F007C117D /* PPOCRDet.mlpackage */,
+				AA3000061CF9000F007C117D /* PPOCRRec.mlpackage */,
+				AA3000071CF9000F007C117D /* BrainOCR.mlpackage */,
+				AA3000081CF9000F007C117D /* manga_ocr_vocab.txt */,
+				AA3000091CF9000F007C117D /* ppocrv5_vocab.txt */,
+				AA3000101CF9000F007C117D /* brainocr_vocab.txt */,
 				AA1000241CF9000F007C117D /* easylist_ios.json */,
 				AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */,
 				AA1000261CF9000F007C117D /* OnnxMangaModels.swift */,
 				AA1000271CF9000F007C117D /* AppleTranslationService.swift */,
 			);
 			path = Runner;
+			sourceTree = "<group>";
+		};
+		AG2000011CF9000F007C117D /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000071CF9000F007C117D /* TruyenTranslatorApp.swift */,
+				AA2000081CF9000F007C117D /* MainTabView.swift */,
+				AA2000091CF9000F007C117D /* BrowserView.swift */,
+				AA2000101CF9000F007C117D /* FullChapterReaderView.swift */,
+				AA2000111CF9000F007C117D /* BookmarksView.swift */,
+				AA2000121CF9000F007C117D /* SettingsView.swift */,
+				AA2000131CF9000F007C117D /* AdBlockSheetView.swift */,
+				AA2000141CF9000F007C117D /* ExtractedImagesSheetView.swift */,
+				AA2000051CF9000F007C117D /* AppSettingsStore.swift */,
+				AA2000061CF9000F007C117D /* MangaWebViewController.swift */,
+				AA2000041CF9000F007C117D /* LiquidGlassHelpers.swift */,
+			);
+			path = UI;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -192,26 +250,37 @@
 			productReference = 331C8081294A63A400263BE5 /* RunnerTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		441C8080294A63A400263BE6 /* RunnerUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 441C8087294A63A400263BE6 /* Build configuration list for PBXNativeTarget "RunnerUITests" */;
+			buildPhases = (
+				441C807D294A63A400263BE6 /* Sources */,
+				441C807F294A63A400263BE6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				441C8086294A63A400263BE6 /* PBXTargetDependency */,
+			);
+			name = RunnerUITests;
+			productName = RunnerUITests;
+			productReference = 441C8081294A63A400263BE6 /* RunnerUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		97C146ED1CF9000F007C117D /* Runner */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
-				9740EEB61CF901F6004384FC /* Run Script */,
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
-				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			name = Runner;
-			packageProductDependencies = (
-				78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */,
-				AC1000021CF9000F007C117D /* onnxruntime */,
-			);
 			productName = Runner;
 			productReference = 97C146EE1CF9000F007C117D /* Runner.app */;
 			productType = "com.apple.product-type.application";
@@ -230,6 +299,10 @@
 						CreatedOnToolsVersion = 14.0;
 						TestTargetID = 97C146ED1CF9000F007C117D;
 					};
+					441C8080294A63A400263BE6 = {
+						CreatedOnToolsVersion = 14.0;
+						TestTargetID = 97C146ED1CF9000F007C117D;
+					};
 					97C146ED1CF9000F007C117D = {
 						CreatedOnToolsVersion = 7.3.1;
 						LastSwiftMigration = 1100;
@@ -245,16 +318,13 @@
 				Base,
 			);
 			mainGroup = 97C146E51CF9000F007C117D;
-			packageReferences = (
-				781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */,
-				AC1000011CF9000F007C117D /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */,
-			);
 			productRefGroup = 97C146EF1CF9000F007C117D /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
 				97C146ED1CF9000F007C117D /* Runner */,
 				331C8080294A63A400263BE5 /* RunnerTests */,
+				441C8080294A63A400263BE6 /* RunnerUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -267,55 +337,28 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		441C807F294A63A400263BE6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		97C146EC1CF9000F007C117D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
-				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
-				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
-				AB1000231CF9000F007C117D /* detector-v4-s_int8.onnx in Resources */,
+				AB3000081CF9000F007C117D /* manga_ocr_vocab.txt in Resources */,
+				AB3000091CF9000F007C117D /* ppocrv5_vocab.txt in Resources */,
+				AB3000101CF9000F007C117D /* brainocr_vocab.txt in Resources */,
 				AB1000241CF9000F007C117D /* easylist_ios.json in Resources */,
 				AB1000251CF9000F007C117D /* easylist_cosmetic_ios.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		3B06AD1E1E4923F5004D2608 /* Thin Binary */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-				"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}",
-			);
-			name = "Thin Binary";
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin";
-		};
-		9740EEB61CF901F6004384FC /* Run Script */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-			);
-			name = "Run Script";
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		331C807D294A63A400263BE5 /* Sources */ = {
@@ -326,24 +369,48 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		441C807D294A63A400263BE6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				441C808B294A63AB00263BE6 /* RunnerUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		97C146EA1CF9000F007C117D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
-				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
-				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				AB1000011CF9000F007C117D /* AdBlockRules.swift in Sources */,
 				AB1000021CF9000F007C117D /* MangaPageScript.swift in Sources */,
 				AB1000031CF9000F007C117D /* GeminiTranslateService.swift in Sources */,
 				AB1000041CF9000F007C117D /* MangaVisionInpainter.swift in Sources */,
-				AB1000051CF9000F007C117D /* MangaWebViewPlatformView.swift in Sources */,
 				AB1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift in Sources */,
 				AB1000071CF9000F007C117D /* MIGAN.mlpackage in Sources */,
 				AB1000211CF9000F007C117D /* AOTInpainter.mlpackage in Sources */,
 				AB1000221CF9000F007C117D /* ComicTextSeg.mlpackage in Sources */,
+				AB3000011CF9000F007C117D /* MangaOcrEncoder.mlpackage in Sources */,
+				AB3000021CF9000F007C117D /* MangaOcrCrossKV.mlpackage in Sources */,
+				AB3000031CF9000F007C117D /* MangaOcrDecoder.mlpackage in Sources */,
+				AB3000041CF9000F007C117D /* RTDETRBubbleDetector.mlpackage in Sources */,
+				AB3000051CF9000F007C117D /* PPOCRDet.mlpackage in Sources */,
+				AB3000061CF9000F007C117D /* PPOCRRec.mlpackage in Sources */,
+				AB3000071CF9000F007C117D /* BrainOCR.mlpackage in Sources */,
 				AB1000261CF9000F007C117D /* OnnxMangaModels.swift in Sources */,
 				AB1000271CF9000F007C117D /* AppleTranslationService.swift in Sources */,
+				AB2000011CF9000F007C117D /* MangaOcrService.swift in Sources */,
+				AB2000021CF9000F007C117D /* FullChapterTranslator.swift in Sources */,
+				AB2000041CF9000F007C117D /* LiquidGlassHelpers.swift in Sources */,
+				AB2000051CF9000F007C117D /* AppSettingsStore.swift in Sources */,
+				AB2000061CF9000F007C117D /* MangaWebViewController.swift in Sources */,
+				AB2000071CF9000F007C117D /* TruyenTranslatorApp.swift in Sources */,
+				AB2000081CF9000F007C117D /* MainTabView.swift in Sources */,
+				AB2000091CF9000F007C117D /* BrowserView.swift in Sources */,
+				AB2000101CF9000F007C117D /* FullChapterReaderView.swift in Sources */,
+				AB2000111CF9000F007C117D /* BookmarksView.swift in Sources */,
+				AB2000121CF9000F007C117D /* SettingsView.swift in Sources */,
+				AB2000131CF9000F007C117D /* AdBlockSheetView.swift in Sources */,
+				AB2000141CF9000F007C117D /* ExtractedImagesSheetView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -355,17 +422,14 @@
 			target = 97C146ED1CF9000F007C117D /* Runner */;
 			targetProxy = 331C8085294A63A400263BE5 /* PBXContainerItemProxy */;
 		};
+		441C8086294A63A400263BE6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 97C146ED1CF9000F007C117D /* Runner */;
+			targetProxy = 441C8085294A63A400263BE6 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
-		97C146FA1CF9000F007C117D /* Main.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				97C146FB1CF9000F007C117D /* Base */,
-			);
-			name = Main.storyboard;
-			sourceTree = "<group>";
-		};
 		97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */ = {
 			isa = PBXVariantGroup;
 			children = (
@@ -432,17 +496,21 @@
 		};
 		249021D4217E4FDB00AE95B9 /* Profile */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -458,6 +526,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -475,6 +547,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -490,11 +566,62 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
+			};
+			name = Profile;
+		};
+		441C8088294A63A400263BE6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = Runner;
+			};
+			name = Debug;
+		};
+		441C8089294A63A400263BE6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = Runner;
+			};
+			name = Release;
+		};
+		441C808A294A63A400263BE6 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator.RunnerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = Runner;
 			};
 			name = Profile;
 		};
@@ -613,19 +740,24 @@
 		};
 		97C147061CF9000F007C117D /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -635,17 +767,21 @@
 		};
 		97C147071CF9000F007C117D /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../rust/manga_core/include",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.truyentranslator.truyenTranslator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -663,6 +799,16 @@
 				331C8088294A63A400263BE5 /* Debug */,
 				331C8089294A63A400263BE5 /* Release */,
 				331C808A294A63A400263BE5 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		441C8087294A63A400263BE6 /* Build configuration list for PBXNativeTarget "RunnerUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				441C8088294A63A400263BE6 /* Debug */,
+				441C8089294A63A400263BE6 /* Release */,
+				441C808A294A63A400263BE6 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -688,36 +834,6 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
-
-/* Begin XCLocalSwiftPackageReference section */
-		781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage;
-		};
-/* End XCLocalSwiftPackageReference section */
-
-/* Begin XCRemoteSwiftPackageReference section */
-		AC1000011CF9000F007C117D /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/masicai/onnxruntime-swift-package-manager";
-			requirement = {
-				kind = exactVersion;
-				version = 1.28.1;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
-/* Begin XCSwiftPackageProductDependency section */
-		78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = FlutterGeneratedPluginSwiftPackage;
-		};
-		AC1000021CF9000F007C117D /* onnxruntime */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AC1000011CF9000F007C117D /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */;
-			productName = onnxruntime;
-		};
-/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 97C146E61CF9000F007C117D /* Project object */;
 }

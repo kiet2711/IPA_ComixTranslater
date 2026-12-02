@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import Vision
 import WebKit
@@ -398,7 +399,7 @@ class RunnerTests: XCTestCase {
 
         let cg = try XCTUnwrap(freeTextImage.cgImage)
         let inpainter = MangaVisionInpainter.shared
-        for detId in ["vision-only", "bubble-detector", "comic-text-detector"] {
+        for detId in ["hybrid-ai", "vision-only", "bubble-detector", "comic-text-detector"] {
             let res = try inpainter.detectTextClusters(
                 cgImage: cg,
                 detectorModelId: detId,
@@ -449,7 +450,11 @@ class RunnerTests: XCTestCase {
                 let dict = val as? [String: Any]
                 XCTAssertEqual(dict?["y"] as? Double, 0.0, "Should never crop vertically inside viewport")
                 XCTAssertEqual(dict?["height"] as? Double, 844.0, "Should preserve full viewport height so top/bottom tiles never slice")
-                snapExp.fulfill()
+                webView.evaluateJavaScript("Boolean(window.__ttApi && window.__ttApi.getScrollMetrics && window.__ttApi.scrollToY)") { apiOk, apiErr in
+                    XCTAssertNil(apiErr)
+                    XCTAssertEqual(apiOk as? Bool, true)
+                    snapExp.fulfill()
+                }
             }
         }
         let html = """
@@ -465,5 +470,324 @@ class RunnerTests: XCTestCase {
         webView.loadHTMLString(html, baseURL: URL(string: "https://comix.to/")!)
         wait(for: [snapExp], timeout: 10.0)
         withExtendedLifetime((webView, navDelegate)) {}
+
+        let bundle = Bundle.main
+        for name in [
+            "MangaOcrEncoder", "MangaOcrCrossKV", "MangaOcrDecoder",
+            "RTDETRBubbleDetector", "PPOCRDet", "PPOCRRec", "BrainOCR",
+            "ComicTextSeg", "AOTInpainter", "MIGAN",
+        ] {
+            XCTAssertNotNil(bundle.url(forResource: name, withExtension: "mlmodelc"), "Missing bundled CoreML model \(name).mlmodelc")
+        }
+        for vocabName in ["manga_ocr_vocab", "ppocrv5_vocab", "brainocr_vocab"] {
+            XCTAssertNotNil(bundle.url(forResource: vocabName, withExtension: "txt"), "Missing vocab \(vocabName).txt")
+        }
+        XCTAssertTrue(MangaOcrModelManager.areAllFilesPresent)
+    }
+
+    func testMultilingualCoreMLPipelinesEndToEnd() throws {
+        let inpainter = MangaVisionInpainter.shared
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+
+        // 1. Japanese vertical manga speech bubbles -> Hybrid AI + MangaOcr KV-Cache
+        let jpSize = CGSize(width: 780, height: 1000)
+        let jpImg = UIGraphicsImageRenderer(size: jpSize, format: fmt).image { _ in
+            UIColor(white: 0.92, alpha: 1.0).setFill()
+            UIRectFill(CGRect(origin: .zero, size: jpSize))
+
+            func drawBubble(_ rect: CGRect, columns: [String]) {
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: rect).fill()
+                UIColor.black.setStroke()
+                let border = UIBezierPath(ovalIn: rect)
+                border.lineWidth = 4
+                border.stroke()
+
+                let font = UIFont(name: "HiraKakuProN-W6", size: 30) ?? UIFont.boldSystemFont(ofSize: 30)
+                let colStep: CGFloat = 40
+                var startX = rect.midX + CGFloat(columns.count - 1) * colStep * 0.5 - 15
+                for col in columns {
+                    var y = rect.minY + 34
+                    for ch in col {
+                        (String(ch) as NSString).draw(at: CGPoint(x: startX, y: y), withAttributes: [
+                            .font: font,
+                            .foregroundColor: UIColor.black,
+                        ])
+                        y += 32
+                    }
+                    startX -= colStep
+                }
+            }
+
+            drawBubble(CGRect(x: 420, y: 100, width: 250, height: 280), columns: ["それは本当", "ですか！？"])
+            drawBubble(CGRect(x: 110, y: 520, width: 240, height: 270), columns: ["絶対に", "許さない"])
+        }
+        let jpCg = try XCTUnwrap(jpImg.cgImage)
+        let jpDet = try inpainter.detectTextClusters(
+            cgImage: jpCg,
+            detectorModelId: "hybrid-ai",
+            ocrEngine: "auto",
+            offlineSourceLanguage: "auto",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let jpJoined = jpDet.clusters.map(\.text).joined(separator: " ")
+        print("E2E[JA] detected clusters:", jpDet.clusters.map(\.text))
+        XCTAssertLessThanOrEqual(
+            jpDet.clusters.count,
+            4,
+            "Japanese 2-bubble test should not explode into garbage boxes; got: \(jpDet.clusters.map(\.text))"
+        )
+        XCTAssertTrue(
+            jpJoined.contains("本当") && jpJoined.contains("許"),
+            "Manga-OCR CoreML should accurately recognize both vertical Japanese bubbles; got: \(jpDet.clusters.map(\.text))"
+        )
+        let jpTrans = Dictionary(uniqueKeysWithValues: jpDet.clusters.map {
+            ($0.id, $0.text.contains("許") ? "Không đời nào tha thứ" : "Chuyện đó là thật sao?!")
+        })
+        let jpOut = try XCTUnwrap(inpainter.eraseAndOverlayText(
+            cgImage: jpCg,
+            clusters: jpDet.clusters,
+            translations: jpTrans,
+            inpaintModelId: "aot-onnx",
+            strokeMask: nil,
+            preferredPtSize: 14,
+            fontName: "system"
+        ))
+        XCTAssertEqual(jpOut.cgImage?.width, 780)
+
+        // 2. Chinese manhua speech bubble -> Hybrid AI + PPOCRDet + PPOCRRec
+        let zhSize = CGSize(width: 780, height: 700)
+        let zhImg = UIGraphicsImageRenderer(size: zhSize, format: fmt).image { _ in
+            UIColor(red: 0.14, green: 0.20, blue: 0.30, alpha: 1.0).setFill()
+            UIRectFill(CGRect(origin: .zero, size: zhSize))
+            let bRect = CGRect(x: 170, y: 180, width: 440, height: 220)
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: bRect).fill()
+            UIColor.black.setStroke()
+            let stroke = UIBezierPath(ovalIn: bRect)
+            stroke.lineWidth = 4
+            stroke.stroke()
+
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            let zhFont = UIFont(name: "PingFangSC-Semibold", size: 32) ?? UIFont.boldSystemFont(ofSize: 32)
+            NSAttributedString(string: "你好世界！\n欢迎来到这里", attributes: [
+                .font: zhFont,
+                .foregroundColor: UIColor.black,
+                .paragraphStyle: p,
+            ]).draw(in: CGRect(x: 205, y: 235, width: 370, height: 110))
+        }
+        let zhCg = try XCTUnwrap(zhImg.cgImage)
+        let zhDet = try inpainter.detectTextClusters(
+            cgImage: zhCg,
+            detectorModelId: "hybrid-ai",
+            ocrEngine: "auto",
+            offlineSourceLanguage: "auto",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let zhJoined = zhDet.clusters.map(\.text).joined(separator: " ")
+        print("E2E[ZH] detected clusters:", zhDet.clusters.map(\.text))
+        XCTAssertLessThanOrEqual(
+            zhDet.clusters.count,
+            4,
+            "Chinese 1-bubble test should not explode into garbage boxes; got: \(zhDet.clusters.map(\.text))"
+        )
+        XCTAssertTrue(
+            (zhJoined.contains("你好") || zhJoined.contains("世界")) && zhJoined.contains("欢迎"),
+            "PPOCRDet+PPOCRRec CoreML should recognize Chinese bubble text; got: \(zhDet.clusters.map(\.text))"
+        )
+
+        // 3. Korean manhwa speech bubbles -> Hybrid AI + PPOCRDet + BrainOCR CoreML
+        let koSize = CGSize(width: 780, height: 760)
+        let koImg = UIGraphicsImageRenderer(size: koSize, format: fmt).image { _ in
+            UIColor(red: 0.90, green: 0.92, blue: 0.96, alpha: 1.0).setFill()
+            UIRectFill(CGRect(origin: .zero, size: koSize))
+            func drawKoBubble(_ rect: CGRect, _ text: String) {
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: rect).fill()
+                UIColor.black.setStroke()
+                let st = UIBezierPath(ovalIn: rect)
+                st.lineWidth = 4
+                st.stroke()
+                let p = NSMutableParagraphStyle()
+                p.alignment = .center
+                let font = UIFont(name: "AppleSDGothicNeo-Bold", size: 32) ?? UIFont.boldSystemFont(ofSize: 32)
+                NSAttributedString(string: text, attributes: [
+                    .font: font,
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: p,
+                ]).draw(in: rect.insetBy(dx: 28, dy: 48))
+            }
+            drawKoBubble(CGRect(x: 150, y: 90, width: 460, height: 170), "진짜 미쳤어?!")
+            drawKoBubble(CGRect(x: 170, y: 410, width: 440, height: 170), "여기서 멈춰!")
+        }
+        let koCg = try XCTUnwrap(koImg.cgImage)
+        let koDet = try inpainter.detectTextClusters(
+            cgImage: koCg,
+            detectorModelId: "hybrid-ai",
+            ocrEngine: "auto",
+            offlineSourceLanguage: "auto",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let koJoined = koDet.clusters.map(\.text).joined(separator: " ")
+        print("E2E[KO] detected clusters:", koDet.clusters.map(\.text))
+        XCTAssertTrue(
+            koJoined.contains("진짜") || koJoined.contains("멈춰") || koJoined.contains("여기서"),
+            "PPOCRDet+BrainOCR CoreML should recognize Korean manhwa bubbles; got: \(koDet.clusters.map(\.text))"
+        )
+
+        // 4. Complex patterned artwork background -> automatic ComicTextSeg stroke mask + AOTInpainter + overlay
+        let artSize = CGSize(width: 720, height: 640)
+        let artImg = UIGraphicsImageRenderer(size: artSize, format: fmt).image { ctx in
+            UIColor(red: 0.08, green: 0.16, blue: 0.34, alpha: 1.0).setFill()
+            ctx.fill(CGRect(origin: .zero, size: artSize))
+            UIColor(red: 0.18, green: 0.36, blue: 0.62, alpha: 0.55).setFill()
+            for y in stride(from: 0, to: 640, by: 36) {
+                ctx.fill(CGRect(x: 0, y: y, width: 720, height: 12))
+            }
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            NSAttributedString(string: "DANGER ZONE", attributes: [
+                .font: UIFont.boldSystemFont(ofSize: 44),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: p,
+            ]).draw(in: CGRect(x: 110, y: 270, width: 500, height: 80))
+        }
+        let artCg = try XCTUnwrap(artImg.cgImage)
+        let artDet = try inpainter.detectTextClusters(
+            cgImage: artCg,
+            detectorModelId: "hybrid-ai",
+            ocrEngine: "auto",
+            offlineSourceLanguage: "auto",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        XCTAssertTrue(artDet.clusters.contains { $0.text.uppercased().contains("DANGER") })
+        let artTrans = Dictionary(uniqueKeysWithValues: artDet.clusters.map { ($0.id, "VÙNG NGUY HIỂM") })
+        let artOut = try XCTUnwrap(inpainter.eraseAndOverlayText(
+            cgImage: artCg,
+            clusters: artDet.clusters,
+            translations: artTrans,
+            inpaintModelId: "aot-onnx",
+            strokeMask: nil, // exercises automatic lazy ComicTextSeg strokeMask!
+            preferredPtSize: 16,
+            fontName: "system"
+        ))
+        let artRead = try inpainter.detectTextClusters(
+            cgImage: try XCTUnwrap(artOut.cgImage),
+            detectorModelId: "vision-only",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let artReadText = artRead.clusters.map(\.text).joined(separator: " ").uppercased()
+        XCTAssertTrue(
+            artReadText.contains("NGUY") || artReadText.contains("VÙNG") || artReadText.contains("VUNG"),
+            "Auto ComicTextSeg + AOTInpainter overlay should read back Vietnamese; got: \(artRead.clusters.map(\.text))"
+        )
+    }
+
+    @MainActor
+    func testBrowserLinkNavigationAndStability() async throws {
+        let settings = AppSettingsStore.shared
+        let ocrManager = MangaOcrModelManager.shared
+        let webController = MangaWebViewController()
+        let fullChapter = FullChapterTranslator()
+
+        let rootView = MainTabView(
+            settings: settings,
+            ocrManager: ocrManager,
+            webController: webController,
+            fullChapter: fullChapter
+        )
+
+        let hostVC = UIHostingController(rootView: rootView)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow
+        if let scene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        hostVC.view.layoutIfNeeded()
+
+        // 1. Immediate loadUrl while AdBlock/EasyList rules may still be compiling in init()
+        webController.loadUrl("https://mangadex.org/")
+        try await Task.sleep(for: .seconds(1.5))
+        webController.loadUrl("https://comix.to/")
+        try await Task.sleep(for: .seconds(1.5))
+
+        // 2. Load multi-link interactive test HTML with <a href>, <a target="_blank">, and window.open()
+        let html = """
+        <!doctype html>
+        <html>
+          <head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>
+          <body style="margin:0;padding:20px;height:2200px;">
+            <a id="sameTabLink" href="https://example.com/page2">Same Tab Link</a>
+            <a id="blankLink" href="https://example.com/popup" target="_blank">Blank Link</a>
+            <button id="winOpenBtn" onclick="window.open('https://ads.doubleclick.net/pop', '_blank')">Popup Ad</button>
+          </body>
+        </html>
+        """
+        webController.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/")!)
+        try await Task.sleep(for: .seconds(1.2))
+
+        // Toggle fullscreen bar lock, scroll, switch modes
+        settings.lockReaderBarsHidden = true
+        hostVC.view.layoutIfNeeded()
+        _ = await webController.scrollToY(500)
+        try await Task.sleep(for: .milliseconds(300))
+
+        // Trigger target="_blank" click (cross-host vs same-host) and sameTabLink click
+        _ = try? await webController.webView.evaluateJavaScript("document.getElementById('winOpenBtn').click();")
+        _ = try? await webController.webView.evaluateJavaScript("document.getElementById('blankLink').click();")
+        try await Task.sleep(for: .milliseconds(600))
+        _ = try? await webController.webView.evaluateJavaScript("document.getElementById('sameTabLink').click();")
+        try await Task.sleep(for: .seconds(1.2))
+
+        // Rapid config sync + reload + non-ASCII URL normalization
+        settings.lockReaderBarsHidden = false
+        webController.syncConfigFromStore()
+        webController.loadUrl("https://example.com/truyện hay/chap 1")
+        try await Task.sleep(for: .seconds(1.0))
+
+        XCTAssertFalse(webController.currentUrl.isEmpty)
+        XCTAssertTrue(webController.currentUrl.contains("example.com"))
+        window.isHidden = true
+        withExtendedLifetime((window, hostVC, webController)) {}
+    }
+
+    @MainActor
+    func testAdBlockContentRuleListsCompileWithoutError() async throws {
+        guard let store = WKContentRuleListStore.default() else {
+            XCTFail("WKContentRuleListStore.default() returned nil")
+            return
+        }
+
+        for (idx, payload) in [
+            ("TestEasyListInline", AdBlockRules.easyListJson),
+            ("TestMangaPopupInline", AdBlockRules.mangaPopupJson),
+        ].enumerated() {
+            let compiled: WKContentRuleList? = try await withCheckedThrowingContinuation { cont in
+                store.compileContentRuleList(
+                    forIdentifier: "\(payload.0)_\(idx)",
+                    encodedContentRuleList: payload.1
+                ) { list, error in
+                    if let error {
+                        cont.resume(throwing: error)
+                    } else {
+                        cont.resume(returning: list)
+                    }
+                }
+            }
+            XCTAssertNotNil(compiled, "Expected \(payload.0) to compile without WKErrorDomain error 6")
+        }
     }
 }

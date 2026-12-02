@@ -1,1 +1,1 @@
-#import "GeneratedPluginRegistrant.h"
+#include "manga_core.h"

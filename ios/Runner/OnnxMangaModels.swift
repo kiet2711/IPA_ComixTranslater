@@ -1,16 +1,17 @@
 import CoreML
 import Foundation
-import OnnxRuntimeBindings
 import UIKit
 
-/// Output returned by comic detectors (`Comic Text & Bubble Detector` / `Comic Text Detector`).
+/// Unified output returned by CoreML comic detectors (`RT-DETR`, `PPOCRDet`, `ComicTextSeg`).
 struct MangaDetectionResult {
-    let textBoxes: [CGRect]
-    let bubbleBoxes: [CGRect]
-    let strokeMask: [UInt8]?
+    let textBoxes: [CGRect]      // text inside bubbles (RT-DETR class 1, or Seg blocks)
+    let bubbleBoxes: [CGRect]    // speech/thought bubble containers (RT-DETR class 0)
+    let freeTextBoxes: [CGRect]  // free text outside bubbles (RT-DETR class 2)
+    let dbLineBoxes: [CGRect]    // fine-grained text lines from PP-OCRv5 DBNet
+    let strokeMask: [UInt8]?     // optional pixel-level stroke mask from ComicTextSeg
 }
 
-// MARK: - Shared CoreML Hub (Neural Engine on Device, Exact CPU on VM Simulator)
+// MARK: - Shared CoreML Hub (Neural Engine / GPU / CPU)
 
 enum CoreMLModelHub {
     private static let lock = NSLock()
@@ -34,12 +35,7 @@ enum CoreMLModelHub {
         }
 
         let config = MLModelConfiguration()
-        #if targetEnvironment(simulator)
-        // Avoid macOS VM GPU/MPS reflect-pad driver divergence in Simulator; real iPhone uses full ANE+GPU.
-        config.computeUnits = .cpuOnly
-        #else
         config.computeUnits = .all
-        #endif
 
         do {
             let loaded = try MLModel(contentsOf: compiledUrl, configuration: config)
@@ -49,6 +45,27 @@ enum CoreMLModelHub {
             NSLog("Failed to load CoreML model \(resourceName): \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Pre-loads CoreML ANE models on a background thread so first translation has zero cold-start stutter.
+    static func warmUpAllOnDevice() {
+        #if !targetEnvironment(simulator)
+        let names = [
+            "RTDETRBubbleDetector",
+            "PPOCRDet",
+            "PPOCRRec",
+            "MangaOcrEncoder",
+            "MangaOcrCrossKV",
+            "MangaOcrDecoder",
+            "BrainOCR",
+            "ComicTextSeg",
+            "AOTInpainter",
+            "MIGAN",
+        ]
+        for name in names {
+            _ = model(forResource: name)
+        }
+        #endif
     }
 }
 
@@ -102,86 +119,69 @@ enum MangaMaskHelper {
         let localHoleMinY = holeMinY - cropY
         let localHoleMaxY = holeMaxY - cropY
 
-        var eraseMaskCrop = [Bool](repeating: false, count: actualCropW * actualCropH)
-        let hasExternalMask = (externalStrokeMask?.count == imgW * imgH)
+        var maskBytes = [UInt8](repeating: 0, count: actualCropW * actualCropH)
+        var packedPerim = [UInt8]()
+        packedPerim.reserveCapacity(perimeterSamples.count * 3)
+        for s in perimeterSamples {
+            packedPerim.append(UInt8(max(0, min(255, s.r))))
+            packedPerim.append(UInt8(max(0, min(255, s.g))))
+            packedPerim.append(UInt8(max(0, min(255, s.b))))
+        }
 
-        if isUniformBubble {
-            for ly in localHoleMinY...localHoleMaxY {
-                for lx in localHoleMinX...localHoleMaxX {
-                    let gx = cropX + lx
-                    let gy = cropY + ly
-                    let idx = (gy * imgW + gx) * 4
-                    let lum = (299 * Int(buffer[idx]) + 587 * Int(buffer[idx + 1]) + 114 * Int(buffer[idx + 2])) / 1000
-                    if perimeterAvgLum > 180 && lum < 55 &&
-                        (lx <= localHoleMinX + 2 || lx >= localHoleMaxX - 2 || ly <= localHoleMinY + 2 || ly >= localHoleMaxY - 2) {
-                        continue
-                    }
-                    eraseMaskCrop[ly * actualCropW + lx] = true
+        let extCount = Int32(externalStrokeMask?.count ?? 0)
+        let perimLen = Int32(perimeterSamples.count)
+        let dilateRad: Int32 = isUniformBubble ? 0 : (externalStrokeMask != nil ? 4 : 3)
+        let uniformFlag: UInt8 = isUniformBubble ? 1 : 0
+
+        buffer.withUnsafeBufferPointer { bufPtr in
+            let bufBase = bufPtr.baseAddress
+            _ = maskBytes.withUnsafeMutableBufferPointer { maskPtr in
+                let maskBase = maskPtr.baseAddress
+                func callBuild(_ perimPtr: UnsafePointer<UInt8>?, _ pCount: Int32, _ extPtr: UnsafePointer<UInt8>?, _ extLen: Int32) -> Int32 {
+                    manga_build_stroke_mask(
+                        bufBase,
+                        Int32(imgW),
+                        Int32(imgH),
+                        Int32(cropX),
+                        Int32(cropY),
+                        Int32(actualCropW),
+                        Int32(actualCropH),
+                        Int32(localHoleMinX),
+                        Int32(localHoleMaxX),
+                        Int32(localHoleMinY),
+                        Int32(localHoleMaxY),
+                        uniformFlag,
+                        Int32(perimeterAvgLum),
+                        perimPtr,
+                        pCount,
+                        extPtr,
+                        extLen,
+                        dilateRad,
+                        maskBase
+                    )
                 }
-            }
-        } else {
-            var rawStrokeMask = [Bool](repeating: false, count: actualCropW * actualCropH)
-            var extHits = 0
-            if hasExternalMask, let ext = externalStrokeMask {
-                for ly in localHoleMinY...localHoleMaxY {
-                    let gy = cropY + ly
-                    for lx in localHoleMinX...localHoleMaxX {
-                        let gx = cropX + lx
-                        if ext[gy * imgW + gx] > 0 {
-                            rawStrokeMask[ly * actualCropW + lx] = true
-                            extHits += 1
+
+                if packedPerim.isEmpty {
+                    if let ext = externalStrokeMask {
+                        return ext.withUnsafeBufferPointer { extPtr in
+                            callBuild(nil, 0, extPtr.baseAddress, extCount)
                         }
                     }
-                }
-            }
-
-            if extHits < 8 {
-                for ly in localHoleMinY...localHoleMaxY {
-                    for lx in localHoleMinX...localHoleMaxX {
-                        let gx = cropX + lx
-                        let gy = cropY + ly
-                        let idx = (gy * imgW + gx) * 4
-                        let r = Int(buffer[idx])
-                        let g = Int(buffer[idx + 1])
-                        let b = Int(buffer[idx + 2])
-
-                        var minPerimDist = 999
-                        for s in perimeterSamples {
-                            let d = abs(r - s.r) + abs(g - s.g) + abs(b - s.b)
-                            if d < minPerimDist {
-                                minPerimDist = d
-                                if d < 18 { break }
+                    return callBuild(nil, 0, nil, 0)
+                } else {
+                    return packedPerim.withUnsafeBufferPointer { perimPtr in
+                        if let ext = externalStrokeMask {
+                            return ext.withUnsafeBufferPointer { extPtr in
+                                callBuild(perimPtr.baseAddress, perimLen, extPtr.baseAddress, extCount)
                             }
                         }
-
-                        let lum = (299 * r + 587 * g + 114 * b) / 1000
-                        let isForeign = minPerimDist > 52
-                        let isWhiteText = perimeterAvgLum < 150 && lum > 226
-                        let isDarkText = perimeterAvgLum > 165 && lum < 75
-                        if isForeign || isWhiteText || isDarkText {
-                            rawStrokeMask[ly * actualCropW + lx] = true
-                        }
-                    }
-                }
-            }
-
-            let dilate = 3
-            for ly in max(1, localHoleMinY)...min(actualCropH - 2, localHoleMaxY) {
-                for lx in max(1, localHoleMinX)...min(actualCropW - 2, localHoleMaxX) {
-                    if rawStrokeMask[ly * actualCropW + lx] {
-                        let y0 = max(0, ly - dilate)
-                        let y1 = min(actualCropH - 1, ly + dilate)
-                        let x0 = max(0, lx - dilate)
-                        let x1 = min(actualCropW - 1, lx + dilate)
-                        for dy in y0...y1 {
-                            for dx in x0...x1 {
-                                eraseMaskCrop[dy * actualCropW + dx] = true
-                            }
-                        }
+                        return callBuild(perimPtr.baseAddress, perimLen, nil, 0)
                     }
                 }
             }
         }
+
+        let eraseMaskCrop = maskBytes.map { $0 != 0 }
 
         return CropMaskContext(
             cropX: cropX,
@@ -197,118 +197,35 @@ enum MangaMaskHelper {
     }
 
     static func featherAlpha(context c: CropMaskContext) -> [Float] {
+        let maskBytes: [UInt8] = c.eraseMaskCrop.map { $0 ? 1 : 0 }
         var alpha = [Float](repeating: 0.0, count: c.actualCropW * c.actualCropH)
-        for i in 0..<c.eraseMaskCrop.count {
-            alpha[i] = c.eraseMaskCrop[i] ? 1.0 : 0.0
-        }
-        var tempAlpha = alpha
-        for _ in 0..<2 {
-            for ly in max(1, c.localHoleMinY - 2)...min(c.actualCropH - 2, c.localHoleMaxY + 2) {
-                for lx in max(1, c.localHoleMinX - 2)...min(c.actualCropW - 2, c.localHoleMaxX + 2) {
-                    if c.eraseMaskCrop[ly * c.actualCropW + lx] {
-                        tempAlpha[ly * c.actualCropW + lx] = 1.0
-                        continue
-                    }
-                    var sum: Float = 0
-                    for dy in -1...1 {
-                        for dx in -1...1 {
-                            sum += alpha[(ly + dy) * c.actualCropW + (lx + dx)]
-                        }
-                    }
-                    tempAlpha[ly * c.actualCropW + lx] = sum / 9.0
-                }
+        maskBytes.withUnsafeBufferPointer { mPtr in
+            alpha.withUnsafeMutableBufferPointer { aPtr in
+                manga_feather_alpha(
+                    mPtr.baseAddress,
+                    Int32(c.actualCropW),
+                    Int32(c.actualCropH),
+                    Int32(c.localHoleMinX),
+                    Int32(c.localHoleMaxX),
+                    Int32(c.localHoleMinY),
+                    Int32(c.localHoleMaxY),
+                    2,
+                    aPtr.baseAddress
+                )
             }
-            alpha = tempAlpha
         }
         return alpha
     }
 }
 
-// MARK: - Shared ONNX Runtime & Hardware Bitmap Helpers
-
-private enum OnnxRuntimeHub {
-    private static let lock = NSLock()
-    private static var sharedEnv: ORTEnv?
-    private static var sessions: [String: ORTSession] = [:]
-
-    static func session(forResource resourceName: String) -> ORTSession? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if let existing = sessions[resourceName] {
-            return existing
-        }
-
-        guard let modelPath = Bundle.main.path(forResource: resourceName, ofType: "onnx") else {
-            NSLog("ONNX model \(resourceName).onnx not found in app bundle.")
-            return nil
-        }
-
-        do {
-            if sharedEnv == nil {
-                sharedEnv = try ORTEnv(loggingLevel: .warning)
-            }
-            guard let env = sharedEnv else { return nil }
-            let options = try ORTSessionOptions()
-            try options.setIntraOpNumThreads(4)
-            try options.setGraphOptimizationLevel(.all)
-            _ = try? options.appendExecutionProvider("xnnpack", providerOptions: ["intra_op_num_threads": "4"])
-            let session = try ORTSession(env: env, modelPath: modelPath, sessionOptions: options)
-            sessions[resourceName] = session
-            return session
-        } catch {
-            NSLog("Failed to load ONNX session \(resourceName): \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    static func makeFloatValue(_ array: [Float], shape: [Int]) -> ORTValue? {
-        var copy = array
-        let data = NSMutableData(bytes: &copy, length: copy.count * MemoryLayout<Float>.stride)
-        return try? ORTValue(
-            tensorData: data,
-            elementType: .float,
-            shape: shape.map { NSNumber(value: $0) }
-        )
-    }
-
-    static func makeInt64Value(_ array: [Int64], shape: [Int]) -> ORTValue? {
-        var copy = array
-        let data = NSMutableData(bytes: &copy, length: copy.count * MemoryLayout<Int64>.stride)
-        return try? ORTValue(
-            tensorData: data,
-            elementType: .int64,
-            shape: shape.map { NSNumber(value: $0) }
-        )
-    }
-
-    private static func readTensorArray<T>(from value: ORTValue?) -> [T]? {
-        guard let value = value, let data = try? value.tensorData() else { return nil }
-        let stride = MemoryLayout<T>.stride
-        let count = data.length / stride
-        guard count > 0 else { return nil }
-        var out = [UInt8](repeating: 0, count: count * stride)
-        data.getBytes(&out, length: count * stride)
-        return out.withUnsafeBytes { raw in
-            Array(raw.bindMemory(to: T.self))
-        }
-    }
-
-    static func readFloatArray(from value: ORTValue?) -> [Float]? {
-        readTensorArray(from: value)
-    }
-
-    static func readInt64Array(from value: ORTValue?) -> [Int64]? {
-        readTensorArray(from: value)
-    }
-}
+// MARK: - Shared Geometry, Resampling & Tensor Utilities
 
 private struct ScoredBox {
     let rect: CGRect
     let score: Float
 }
 
-private enum OnnxBoxOps {
+private enum CoreMLVisionOps {
     static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
         let inter = a.intersection(b)
         if inter.isNull || inter.isEmpty { return 0 }
@@ -318,19 +235,41 @@ private enum OnnxBoxOps {
     }
 
     static func nms(_ boxes: [ScoredBox], iouThreshold: CGFloat) -> [CGRect] {
-        let sorted = boxes.sorted { $0.score > $1.score }
-        var kept: [CGRect] = []
-        for candidate in sorted {
-            let overlaps = kept.contains { iou($0, candidate.rect) > iouThreshold }
-            if !overlaps {
-                kept.append(candidate.rect)
+        guard !boxes.isEmpty else { return [] }
+        var flatBoxes = [Float]()
+        flatBoxes.reserveCapacity(boxes.count * 4)
+        var scores = [Float]()
+        scores.reserveCapacity(boxes.count)
+        for b in boxes {
+            flatBoxes.append(Float(b.rect.minX))
+            flatBoxes.append(Float(b.rect.minY))
+            flatBoxes.append(Float(b.rect.maxX))
+            flatBoxes.append(Float(b.rect.maxY))
+            scores.append(b.score)
+        }
+        var keepIndices = [Int32](repeating: -1, count: boxes.count)
+        let keptCount = flatBoxes.withUnsafeBufferPointer { bPtr in
+            scores.withUnsafeBufferPointer { sPtr in
+                keepIndices.withUnsafeMutableBufferPointer { kPtr in
+                    manga_nms_boxes(
+                        bPtr.baseAddress,
+                        sPtr.baseAddress,
+                        Int32(boxes.count),
+                        Float(iouThreshold),
+                        kPtr.baseAddress,
+                        Int32(boxes.count)
+                    )
+                }
             }
         }
-        return kept
+        guard keptCount > 0 else { return [] }
+        return (0..<Int(keptCount)).compactMap { idx -> CGRect? in
+            let orig = Int(keepIndices[idx])
+            guard orig >= 0, orig < boxes.count else { return nil }
+            return boxes[orig].rect
+        }
     }
 
-    /// Renders `cgImage` into a fixed `canvasW x canvasH` RGBA buffer at top-left `(0, 0, drawW, drawH)`
-    /// using C CoreGraphics hardware resampling, avoiding slow nested Swift loops.
     static func renderResizedRgba(
         cgImage: CGImage,
         canvasW: Int,
@@ -341,10 +280,422 @@ private enum OnnxBoxOps {
     ) -> [UInt8]? {
         let bytesPerRow = canvasW * 4
         var rgba = [UInt8](repeating: fillGray, count: canvasH * bytesPerRow)
+        let ok: Bool = rgba.withUnsafeMutableBytes { rawBuf in
+            guard let basePtr = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: basePtr,
+                      width: canvasW,
+                      height: canvasH,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else {
+                return false
+            }
+            ctx.interpolationQuality = .medium
+            // CGBitmapContext origin is bottom-left; drawing at y = canvasH - drawH puts content at top-left in memory.
+            ctx.draw(cgImage, in: CGRect(x: 0, y: canvasH - drawH, width: drawW, height: drawH))
+            return true
+        }
+        return ok ? rgba : nil
+    }
+
+    /// Generates overlapping vertical tile rectangles when `imgH` exceeds `triggerRatio * imgW`.
+    static func verticalTiles(imgW: Int, imgH: Int, triggerRatio: Double, tileHeightRatio: Double, strideFraction: Double) -> [CGRect] {
+        guard Double(imgH) > Double(imgW) * triggerRatio else {
+            return [CGRect(x: 0, y: 0, width: imgW, height: imgH)]
+        }
+        let tileH = max(256, min(imgH, Int((Double(imgW) * tileHeightRatio).rounded())))
+        let stepY = max(128, Int((Double(tileH) * strideFraction).rounded()))
+        var tiles: [CGRect] = []
+        var y = 0
+        while y < imgH {
+            let h = min(tileH, imgH - y)
+            let rectY = (h < tileH && y > 0) ? max(0, imgH - tileH) : y
+            let rectH = imgH - rectY > tileH ? tileH : (imgH - rectY)
+            tiles.append(CGRect(x: 0, y: rectY, width: imgW, height: rectH))
+            if rectY + rectH >= imgH { break }
+            y += stepY
+        }
+        return tiles
+    }
+
+    static func loadVocabPreservingSpace(resourceName: String) -> [String]? {
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "txt"),
+              let raw = try? String(contentsOf: url, encoding: .utf8) else {
+            return nil
+        }
+        var lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if lines.last == "" {
+            lines.removeLast()
+        }
+        return lines.isEmpty ? nil : lines
+    }
+}
+
+// MARK: - 1. RT-DETR Bubble & Free-Text Detector (`RTDETRBubbleDetector.mlmodelc`, Apache-2.0)
+
+final class RTDETRBubbleDetectorCoreML {
+
+    static let shared = RTDETRBubbleDetectorCoreML()
+    private init() {}
+
+    private let resourceName = "RTDETRBubbleDetector"
+    private let inputSize = 640
+    private let bubbleThreshold: Float = 0.34
+    private let textBubbleThreshold: Float = 0.26
+    private let freeTextThreshold: Float = 0.26
+
+    var isAvailable: Bool {
+        CoreMLModelHub.isAvailable(resourceName: resourceName)
+    }
+
+    func detect(cgImage: CGImage) -> MangaDetectionResult? {
+        guard let model = CoreMLModelHub.model(forResource: resourceName) else {
+            return nil
+        }
+
+        let imgW = cgImage.width
+        let imgH = cgImage.height
+        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
+
+        var rawBubbles: [ScoredBox] = []
+        var rawTextBubbles: [ScoredBox] = []
+        var rawFreeTexts: [ScoredBox] = []
+
+        func runTile(_ tileCg: CGImage, offsetX: CGFloat, offsetY: CGFloat, tileW: CGFloat, tileH: CGFloat) {
+            guard let rgba = CoreMLVisionOps.renderResizedRgba(
+                cgImage: tileCg,
+                canvasW: inputSize,
+                canvasH: inputSize,
+                drawW: inputSize,
+                drawH: inputSize
+            ),
+            let inputArray = try? MLMultiArray(
+                shape: [1, 3, NSNumber(value: inputSize), NSNumber(value: inputSize)],
+                dataType: .float32
+            ) else {
+                return
+            }
+
+            let iC = inputArray.strides[1].intValue
+            let iY = inputArray.strides[2].intValue
+            let iX = inputArray.strides[3].intValue
+            let ptr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
+            let inv255: Float32 = 1.0 / 255.0
+            rgba.withUnsafeBufferPointer { buf in
+                for y in 0..<inputSize {
+                    let rowSrc = y * inputSize
+                    let rowDst = y * iY
+                    for x in 0..<inputSize {
+                        let s = (rowSrc + x) * 4
+                        let d = rowDst + x * iX
+                        ptr[0 * iC + d] = Float32(buf[s]) * inv255
+                        ptr[1 * iC + d] = Float32(buf[s + 1]) * inv255
+                        ptr[2 * iC + d] = Float32(buf[s + 2]) * inv255
+                    }
+                }
+            }
+
+            guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                "images": MLFeatureValue(multiArray: inputArray)
+            ]),
+            let out = try? model.prediction(from: provider),
+            let scoresArr = out.featureValue(for: "scores")?.multiArrayValue,
+            let boxesArr = out.featureValue(for: "boxes")?.multiArrayValue else {
+                return
+            }
+
+            let qCount = scoresArr.shape[1].intValue
+            let numCls = scoresArr.shape[2].intValue
+            let sQ = scoresArr.strides[1].intValue
+            let sC = scoresArr.strides[2].intValue
+            let bQ = boxesArr.strides[1].intValue
+            let bK = boxesArr.strides[2].intValue
+
+            let scoresFp16 = (scoresArr.dataType == .float16)
+            let boxesFp16 = (boxesArr.dataType == .float16)
+            let sF16 = scoresFp16 ? scoresArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+            let sF32 = scoresFp16 ? nil : scoresArr.dataPointer.assumingMemoryBound(to: Float32.self)
+            let bF16 = boxesFp16 ? boxesArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+            let bF32 = boxesFp16 ? nil : boxesArr.dataPointer.assumingMemoryBound(to: Float32.self)
+
+            @inline(__always) func readScore(_ q: Int, _ c: Int) -> Float {
+                let off = q * sQ + c * sC
+                return scoresFp16 ? Float(sF16![off]) : sF32![off]
+            }
+            @inline(__always) func readBox(_ q: Int, _ k: Int) -> CGFloat {
+                let off = q * bQ + k * bK
+                return CGFloat(boxesFp16 ? Float(bF16![off]) : bF32![off])
+            }
+
+            for q in 0..<qCount {
+                let sb = (numCls > 0) ? readScore(q, 0) : 0
+                let st = (numCls > 1) ? readScore(q, 1) : 0
+                let sf = (numCls > 2) ? readScore(q, 2) : 0
+
+                let cx = readBox(q, 0)
+                let cy = readBox(q, 1)
+                let bw = readBox(q, 2)
+                let bh = readBox(q, 3)
+
+                let rect = CGRect(
+                    x: offsetX + (cx - bw * 0.5) * tileW,
+                    y: offsetY + (cy - bh * 0.5) * tileH,
+                    width: bw * tileW,
+                    height: bh * tileH
+                ).intersection(imgBounds)
+
+                guard !rect.isNull, rect.width >= 10, rect.height >= 10 else { continue }
+
+                if sb >= bubbleThreshold {
+                    rawBubbles.append(ScoredBox(rect: rect, score: sb))
+                }
+                if st >= textBubbleThreshold {
+                    rawTextBubbles.append(ScoredBox(rect: rect, score: st))
+                }
+                if sf >= freeTextThreshold {
+                    rawFreeTexts.append(ScoredBox(rect: rect, score: sf))
+                }
+            }
+        }
+
+        let tiles = CoreMLVisionOps.verticalTiles(
+            imgW: imgW,
+            imgH: imgH,
+            triggerRatio: 1.35,
+            tileHeightRatio: 1.15,
+            strideFraction: 0.78
+        )
+        for tileRect in tiles {
+            if tileRect.width == CGFloat(imgW) && tileRect.height == CGFloat(imgH) {
+                runTile(cgImage, offsetX: 0, offsetY: 0, tileW: CGFloat(imgW), tileH: CGFloat(imgH))
+            } else if let cropped = cgImage.cropping(to: tileRect) {
+                runTile(cropped, offsetX: tileRect.minX, offsetY: tileRect.minY, tileW: tileRect.width, tileH: tileRect.height)
+            }
+        }
+
+        // Also run 1 global full-page pass for moderately tall pages so huge speech bubbles spanning tiles aren't clipped.
+        if tiles.count > 1 && Double(imgH) <= Double(imgW) * 2.1 {
+            runTile(cgImage, offsetX: 0, offsetY: 0, tileW: CGFloat(imgW), tileH: CGFloat(imgH))
+        }
+
+        return MangaDetectionResult(
+            textBoxes: CoreMLVisionOps.nms(rawTextBubbles, iouThreshold: 0.50),
+            bubbleBoxes: CoreMLVisionOps.nms(rawBubbles, iouThreshold: 0.55),
+            freeTextBoxes: CoreMLVisionOps.nms(rawFreeTexts, iouThreshold: 0.50),
+            dbLineBoxes: [],
+            strokeMask: nil
+        )
+    }
+}
+
+typealias ComicTextBubbleDetectorOnnx = RTDETRBubbleDetectorCoreML
+
+// MARK: - 2. PP-OCRv5 DBNet Line Detector (`PPOCRDet.mlmodelc`, Apache-2.0)
+
+final class PPOCRDetCoreML {
+
+    static let shared = PPOCRDetCoreML()
+    private init() {}
+
+    private let resourceName = "PPOCRDet"
+    private let inputSize = 960
+    private let inferLock = NSLock()
+
+    var isAvailable: Bool {
+        CoreMLModelHub.isAvailable(resourceName: resourceName)
+    }
+
+    func detectLines(cgImage: CGImage) -> [CGRect] {
+        guard let model = CoreMLModelHub.model(forResource: resourceName) else {
+            return []
+        }
+
+        inferLock.lock()
+        defer { inferLock.unlock() }
+
+        let imgW = cgImage.width
+        let imgH = cgImage.height
+        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
+        var rawLines: [ScoredBox] = []
+
+        func runTile(_ tileCg: CGImage, offsetX: CGFloat, offsetY: CGFloat, tileW: Int, tileH: Int) {
+            let scale = min(Double(inputSize) / Double(max(1, tileW)), Double(inputSize) / Double(max(1, tileH)))
+            let drawW = max(32, min(inputSize, Int((Double(tileW) * scale).rounded())))
+            let drawH = max(32, min(inputSize, Int((Double(tileH) * scale).rounded())))
+
+            guard let rgba = CoreMLVisionOps.renderResizedRgba(
+                cgImage: tileCg,
+                canvasW: inputSize,
+                canvasH: inputSize,
+                drawW: drawW,
+                drawH: drawH,
+                fillGray: 255
+            ),
+            let inputArray = try? MLMultiArray(
+                shape: [1, 3, NSNumber(value: inputSize), NSNumber(value: inputSize)],
+                dataType: .float32
+            ) else {
+                return
+            }
+
+            let iC = inputArray.strides[1].intValue
+            let iY = inputArray.strides[2].intValue
+            let iX = inputArray.strides[3].intValue
+            let ptr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
+            let inv255: Float = 1.0 / 255.0
+
+            // Exact verified PaddleOCR PP-OCRv5_mobile_det preprocessing:
+            // BGR channel order with ImageNet mean [0.485, 0.456, 0.406] and std [0.229, 0.224, 0.225].
+            let m0: Float = 0.485, m1: Float = 0.456, m2: Float = 0.406
+            let invS0: Float = 1.0 / 0.229, invS1: Float = 1.0 / 0.224, invS2: Float = 1.0 / 0.225
+
+            rgba.withUnsafeBufferPointer { buf in
+                for y in 0..<inputSize {
+                    let rowSrc = y * inputSize
+                    let rowDst = y * iY
+                    for x in 0..<inputSize {
+                        let s = (rowSrc + x) * 4
+                        let d = rowDst + x * iX
+                        let r = Float(buf[s]) * inv255
+                        let g = Float(buf[s + 1]) * inv255
+                        let b = Float(buf[s + 2]) * inv255
+                        ptr[0 * iC + d] = (b - m0) * invS0
+                        ptr[1 * iC + d] = (g - m1) * invS1
+                        ptr[2 * iC + d] = (r - m2) * invS2
+                    }
+                }
+            }
+
+            guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                "x": MLFeatureValue(multiArray: inputArray)
+            ]),
+            let out = try? model.prediction(from: provider),
+            let probArr = out.featureValue(for: "prob_map")?.multiArrayValue else {
+                return
+            }
+
+            let pY = probArr.strides[2].intValue
+            let pX = probArr.strides[3].intValue
+            let isFp16 = (probArr.dataType == .float16)
+            let f16 = isFp16 ? probArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+            let f32 = isFp16 ? nil : probArr.dataPointer.assumingMemoryBound(to: Float32.self)
+
+            var denseProb = [Float](repeating: 0, count: drawW * drawH)
+            for y in 0..<drawH {
+                let rowSrc = y * pY
+                let rowDst = y * drawW
+                for x in 0..<drawW {
+                    let off = rowSrc + x * pX
+                    denseProb[rowDst + x] = isFp16 ? Float(f16![off]) : f32![off]
+                }
+            }
+
+            let maxBoxes = 512
+            var outXyxy = [Float](repeating: 0, count: maxBoxes * 4)
+            let foundCount = denseProb.withUnsafeBufferPointer { pPtr in
+                outXyxy.withUnsafeMutableBufferPointer { oPtr in
+                    manga_db_postprocess(
+                        pPtr.baseAddress,
+                        Int32(drawW),
+                        Int32(drawH),
+                        0.30,
+                        0.48,
+                        1.55,
+                        oPtr.baseAddress,
+                        Int32(maxBoxes)
+                    )
+                }
+            }
+
+            guard foundCount > 0 else { return }
+            let sx = CGFloat(tileW) / CGFloat(drawW)
+            let sy = CGFloat(tileH) / CGFloat(drawH)
+
+            for i in 0..<Int(foundCount) {
+                let x1 = offsetX + CGFloat(outXyxy[i * 4 + 0]) * sx
+                let y1 = offsetY + CGFloat(outXyxy[i * 4 + 1]) * sy
+                let x2 = offsetX + CGFloat(outXyxy[i * 4 + 2]) * sx
+                let y2 = offsetY + CGFloat(outXyxy[i * 4 + 3]) * sy
+                let rect = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).intersection(imgBounds)
+                guard !rect.isNull, rect.width >= 6, rect.height >= 6 else { continue }
+                rawLines.append(ScoredBox(rect: rect, score: Float(rect.width * rect.height)))
+            }
+        }
+
+        let tiles = CoreMLVisionOps.verticalTiles(
+            imgW: imgW,
+            imgH: imgH,
+            triggerRatio: 1.45,
+            tileHeightRatio: 1.25,
+            strideFraction: 0.80
+        )
+        for tileRect in tiles {
+            if tileRect.width == CGFloat(imgW) && tileRect.height == CGFloat(imgH) {
+                runTile(cgImage, offsetX: 0, offsetY: 0, tileW: imgW, tileH: imgH)
+            } else if let cropped = cgImage.cropping(to: tileRect) {
+                runTile(
+                    cropped,
+                    offsetX: tileRect.minX,
+                    offsetY: tileRect.minY,
+                    tileW: Int(tileRect.width),
+                    tileH: Int(tileRect.height)
+                )
+            }
+        }
+
+        return CoreMLVisionOps.nms(rawLines, iouThreshold: 0.45)
+    }
+}
+
+// MARK: - 3. PP-OCRv5 Multilingual Line Recognizer (`PPOCRRec.mlmodelc`, Apache-2.0)
+
+final class PPOCRRecCoreML {
+
+    static let shared = PPOCRRecCoreML()
+    private init() {}
+
+    private let resourceName = "PPOCRRec"
+    private let inputH = 48
+    private let inputW = 640
+    private let lock = NSLock()
+    private var cachedVocab: [String]?
+
+    var isAvailable: Bool {
+        CoreMLModelHub.isAvailable(resourceName: resourceName)
+            && Bundle.main.url(forResource: "ppocrv5_vocab", withExtension: "txt") != nil
+    }
+
+    private func loadVocab() -> [String]? {
+        if let v = cachedVocab { return v }
+        let v = CoreMLVisionOps.loadVocabPreservingSpace(resourceName: "ppocrv5_vocab")
+        cachedVocab = v
+        return v
+    }
+
+    /// Recognizes a single horizontal text line crop (Chinese, English, Japanese horizontal).
+    func recognize(cropCgImage: CGImage) -> (text: String, confidence: Float)? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let model = CoreMLModelHub.model(forResource: resourceName),
+              let vocab = loadVocab() else {
+            return nil
+        }
+
+        let srcW = max(1, cropCgImage.width)
+        let srcH = max(1, cropCgImage.height)
+        let ratio = Double(srcW) / Double(srcH)
+        let resizedW = min(inputW, max(8, Int(ceil(Double(inputH) * ratio))))
+
+        let bytesPerRow = resizedW * 4
+        var rgba = [UInt8](repeating: 255, count: inputH * bytesPerRow)
         guard let ctx = CGContext(
             data: &rgba,
-            width: canvasW,
-            height: canvasH,
+            width: resizedW,
+            height: inputH,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
             space: CGColorSpaceCreateDeviceRGB(),
@@ -352,107 +703,227 @@ private enum OnnxBoxOps {
         ) else {
             return nil
         }
-        ctx.interpolationQuality = .medium
-        // CGBitmapContext origin is bottom-left, so placing top-left content draws at y = canvasH - drawH.
-        ctx.draw(cgImage, in: CGRect(x: 0, y: canvasH - drawH, width: drawW, height: drawH))
-        return rgba
-    }
-}
+        ctx.interpolationQuality = .high
+        ctx.draw(cropCgImage, in: CGRect(x: 0, y: 0, width: resizedW, height: inputH))
 
-// MARK: - 1. Comic Text And Bubble Detector (`detector-v4-s_int8.onnx`, Apache-2.0)
-
-final class ComicTextBubbleDetectorOnnx {
-
-    static let shared = ComicTextBubbleDetectorOnnx()
-    private init() {}
-
-    private let resourceName = "detector-v4-s_int8"
-    private let inputSize = 640
-    private let bubbleConfidenceThreshold: Float = 0.30
-    private let freeTextConfidenceThreshold: Float = 0.22
-
-    var isAvailable: Bool {
-        Bundle.main.url(forResource: resourceName, withExtension: "onnx") != nil
-    }
-
-    func detect(cgImage: CGImage) -> MangaDetectionResult? {
-        guard let session = OnnxRuntimeHub.session(forResource: resourceName),
-              let rgba = OnnxBoxOps.renderResizedRgba(
-                  cgImage: cgImage,
-                  canvasW: inputSize,
-                  canvasH: inputSize,
-                  drawW: inputSize,
-                  drawH: inputSize
-              ) else {
+        guard let inputArray = try? MLMultiArray(
+            shape: [1, 3, NSNumber(value: inputH), NSNumber(value: inputW)],
+            dataType: .float32
+        ) else {
             return nil
         }
 
-        let imgW = cgImage.width
-        let imgH = cgImage.height
-        let planeSize = inputSize * inputSize
-        var chw = [Float](repeating: 0, count: 3 * planeSize)
-        let inv255: Float = 1.0 / 255.0
+        // Default zero = normalized mid-gray (0.0) for right padding [resizedW ..< inputW]
+        let totalElems = max(inputArray.count, inputArray.strides[0].intValue * inputArray.shape[0].intValue)
+        memset(inputArray.dataPointer, 0, totalElems * MemoryLayout<Float32>.stride)
+        let sC = inputArray.strides[1].intValue
+        let sY = inputArray.strides[2].intValue
+        let sX = inputArray.strides[3].intValue
+        let ptr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
 
-        rgba.withUnsafeBufferPointer { buf in
-            chw.withUnsafeMutableBufferPointer { dst in
-                for i in 0..<planeSize {
-                    let s = i * 4
-                    dst[i] = Float(buf[s]) * inv255
-                    dst[planeSize + i] = Float(buf[s + 1]) * inv255
-                    dst[2 * planeSize + i] = Float(buf[s + 2]) * inv255
+        // Exact verified PP-OCRv5_mobile_rec preprocessing: BGR (v / 127.5) - 1.0
+        for y in 0..<inputH {
+            let srcRow = y * bytesPerRow
+            let dstRow = y * sY
+            for x in 0..<resizedW {
+                let bIdx = srcRow + x * 4
+                let r = Float(rgba[bIdx]) / 127.5 - 1.0
+                let g = Float(rgba[bIdx + 1]) / 127.5 - 1.0
+                let b = Float(rgba[bIdx + 2]) / 127.5 - 1.0
+                let dst = dstRow + x * sX
+                ptr[0 * sC + dst] = b
+                ptr[1 * sC + dst] = g
+                ptr[2 * sC + dst] = r
+            }
+        }
+
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+            "x": MLFeatureValue(multiArray: inputArray)
+        ]),
+        let out = try? model.prediction(from: provider),
+        let logitsArr = out.featureValue(for: "logits")?.multiArrayValue else {
+            return nil
+        }
+
+        return decodeCtc(logitsArr: logitsArr, vocab: vocab)
+    }
+
+    private func decodeCtc(logitsArr: MLMultiArray, vocab: [String]) -> (String, Float)? {
+        let timeSteps = logitsArr.shape[1].intValue
+        let vocabCount = logitsArr.shape[2].intValue
+        let sT = logitsArr.strides[1].intValue
+        let sV = logitsArr.strides[2].intValue
+
+        let isFp16 = (logitsArr.dataType == .float16)
+        let f16 = isFp16 ? logitsArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+        let f32 = isFp16 ? nil : logitsArr.dataPointer.assumingMemoryBound(to: Float32.self)
+
+        var outChars = ""
+        var confSum: Float = 0
+        var confCount = 0
+        var prevIdx = -1
+
+        for t in 0..<timeSteps {
+            let base = t * sT
+            var bestIdx = 0
+            var bestProb: Float = -1e9
+            for v in 0..<vocabCount {
+                let off = base + v * sV
+                let p = isFp16 ? Float(f16![off]) : f32![off]
+                if p > bestProb {
+                    bestProb = p
+                    bestIdx = v
+                }
+            }
+            if bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.count {
+                outChars += vocab[bestIdx]
+                confSum += bestProb
+                confCount += 1
+            }
+            prevIdx = bestIdx
+        }
+
+        let trimmed = outChars.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, confCount > 0 else { return nil }
+        return (trimmed, confSum / Float(confCount))
+    }
+}
+
+// MARK: - 4. BrainOCR Korean Line Recognizer (`BrainOCR.mlmodelc`, Apache-2.0)
+
+final class BrainOcrCoreML {
+
+    static let shared = BrainOcrCoreML()
+    private init() {}
+
+    private let resourceName = "BrainOCR"
+    private let inputH = 64
+    private let inputW = 100
+    private let lock = NSLock()
+    private var cachedVocab: [String]?
+
+    var isAvailable: Bool {
+        CoreMLModelHub.isAvailable(resourceName: resourceName)
+            && Bundle.main.url(forResource: "brainocr_vocab", withExtension: "txt") != nil
+    }
+
+    private func loadVocab() -> [String]? {
+        if let v = cachedVocab { return v }
+        let v = CoreMLVisionOps.loadVocabPreservingSpace(resourceName: "brainocr_vocab")
+        cachedVocab = v
+        return v
+    }
+
+    /// Recognizes a single horizontal Korean/English line crop via TPS + VGG + BiLSTM CoreML.
+    func recognize(cropCgImage: CGImage) -> (text: String, confidence: Float)? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let model = CoreMLModelHub.model(forResource: resourceName),
+              let vocab = loadVocab() else {
+            return nil
+        }
+
+        let srcW = max(1, cropCgImage.width)
+        let srcH = max(1, cropCgImage.height)
+        let ratio = Double(srcW) / Double(srcH)
+        let resizedW = min(inputW, max(1, Int(ceil(Double(inputH) * ratio))))
+
+        let bytesPerRow = resizedW * 4
+        var rgba = [UInt8](repeating: 255, count: inputH * bytesPerRow)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: resizedW,
+            height: inputH,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cropCgImage, in: CGRect(x: 0, y: 0, width: resizedW, height: inputH))
+
+        guard let inputArray = try? MLMultiArray(
+            shape: [1, 1, NSNumber(value: inputH), NSNumber(value: inputW)],
+            dataType: .float32
+        ) else {
+            return nil
+        }
+
+        let sY = inputArray.strides[2].intValue
+        let sX = inputArray.strides[3].intValue
+        let ptr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
+
+        // Exact Pororo NormalizePAD: grayscale (gray / 127.5 - 1.0), edge-column replicated right padding.
+        for y in 0..<inputH {
+            let srcRow = y * bytesPerRow
+            let dstRow = y * sY
+            var lastVal: Float = 1.0
+            for x in 0..<resizedW {
+                let bIdx = srcRow + x * 4
+                let gray = 0.299 * Float(rgba[bIdx]) + 0.587 * Float(rgba[bIdx + 1]) + 0.114 * Float(rgba[bIdx + 2])
+                let norm = gray / 127.5 - 1.0
+                ptr[dstRow + x * sX] = norm
+                lastVal = norm
+            }
+            if resizedW < inputW {
+                for x in resizedW..<inputW {
+                    ptr[dstRow + x * sX] = lastVal
                 }
             }
         }
 
-        guard let imgVal = OnnxRuntimeHub.makeFloatValue(chw, shape: [1, 3, inputSize, inputSize]),
-              let sizeVal = OnnxRuntimeHub.makeInt64Value([Int64(imgW), Int64(imgH)], shape: [1, 2]) else {
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+            "x": MLFeatureValue(multiArray: inputArray)
+        ]),
+        let out = try? model.prediction(from: provider),
+        let logitsArr = out.featureValue(for: "logits")?.multiArrayValue else {
             return nil
         }
 
-        guard let outputs = try? session.run(
-            withInputs: ["images": imgVal, "orig_target_sizes": sizeVal],
-            outputNames: Set(["labels", "boxes", "scores"]),
-            runOptions: nil
-        ),
-        let labels = OnnxRuntimeHub.readInt64Array(from: outputs["labels"]),
-        let boxes = OnnxRuntimeHub.readFloatArray(from: outputs["boxes"]),
-        let scores = OnnxRuntimeHub.readFloatArray(from: outputs["scores"]) else {
-            return nil
-        }
+        let timeSteps = logitsArr.shape[1].intValue
+        let vocabCount = logitsArr.shape[2].intValue
+        let sT = logitsArr.strides[1].intValue
+        let sV = logitsArr.strides[2].intValue
 
-        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
-        var rawBubbles: [ScoredBox] = []
-        var rawTexts: [ScoredBox] = []
+        let isFp16 = (logitsArr.dataType == .float16)
+        let f16 = isFp16 ? logitsArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+        let f32 = isFp16 ? nil : logitsArr.dataPointer.assumingMemoryBound(to: Float32.self)
 
-        let count = min(labels.count, min(scores.count, boxes.count / 4))
-        for i in 0..<count {
-            let label = labels[i]
-            let score = scores[i]
-            let threshold = (label == 0) ? bubbleConfidenceThreshold : freeTextConfidenceThreshold
-            guard score >= threshold else { continue }
-            let x1 = CGFloat(boxes[i * 4 + 0])
-            let y1 = CGFloat(boxes[i * 4 + 1])
-            let x2 = CGFloat(boxes[i * 4 + 2])
-            let y2 = CGFloat(boxes[i * 4 + 3])
-            let rect = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).intersection(imgBounds)
-            guard !rect.isNull, rect.width >= 10, rect.height >= 10 else { continue }
+        var outChars = ""
+        var confSum: Float = 0
+        var confCount = 0
+        var prevIdx = -1
 
-            if label == 0 {
-                rawBubbles.append(ScoredBox(rect: rect, score: score))
-            } else if label == 1 || label == 2 {
-                rawTexts.append(ScoredBox(rect: rect, score: score))
+        for t in 0..<timeSteps {
+            let base = t * sT
+            var bestIdx = 0
+            var bestProb: Float = -1e9
+            for v in 0..<vocabCount {
+                let off = base + v * sV
+                let p = isFp16 ? Float(f16![off]) : f32![off]
+                if p > bestProb {
+                    bestProb = p
+                    bestIdx = v
+                }
             }
+            if bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.count {
+                outChars += vocab[bestIdx]
+                confSum += bestProb
+                confCount += 1
+            }
+            prevIdx = bestIdx
         }
 
-        return MangaDetectionResult(
-            textBoxes: OnnxBoxOps.nms(rawTexts, iouThreshold: 0.50),
-            bubbleBoxes: OnnxBoxOps.nms(rawBubbles, iouThreshold: 0.55),
-            strokeMask: nil
-        )
+        let trimmed = outChars.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, confCount > 0 else { return nil }
+        return (trimmed, confSum / Float(confCount))
     }
 }
 
-// MARK: - 2. Comic Text Detector CoreML Seg (`ComicTextSeg.mlmodelc`, GPL-3.0)
+// MARK: - 5. Comic Text Seg CoreML (`ComicTextSeg.mlmodelc`, GPL-3.0)
 
 final class ComicTextDetectorOnnx {
 
@@ -466,7 +937,11 @@ final class ComicTextDetectorOnnx {
         CoreMLModelHub.isAvailable(resourceName: resourceName)
     }
 
-    func detect(cgImage: CGImage) -> MangaDetectionResult? {
+    func segmentStrokeMask(cgImage: CGImage) -> [UInt8]? {
+        detect(cgImage: cgImage, extractBoxes: false)?.strokeMask
+    }
+
+    func detect(cgImage: CGImage, extractBoxes: Bool = true) -> MangaDetectionResult? {
         guard let model = CoreMLModelHub.model(forResource: resourceName) else {
             return nil
         }
@@ -477,7 +952,7 @@ final class ComicTextDetectorOnnx {
         let newW = max(1, min(inputSize, Int((Double(imgW) * scale).rounded())))
         let newH = max(1, min(inputSize, Int((Double(imgH) * scale).rounded())))
 
-        guard let rgba = OnnxBoxOps.renderResizedRgba(
+        guard let rgba = CoreMLVisionOps.renderResizedRgba(
             cgImage: cgImage,
             canvasW: inputSize,
             canvasH: inputSize,
@@ -495,17 +970,24 @@ final class ComicTextDetectorOnnx {
             return nil
         }
 
-        let planeSize = inputSize * inputSize
+        let iC = inputArray.strides[1].intValue
+        let iY = inputArray.strides[2].intValue
+        let iX = inputArray.strides[3].intValue
         let inPtr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
         let inv255: Float32 = 1.0 / 255.0
 
         // BGR planar [0..1] matching dmMaze/comic-text-detector preprocess_img.
         rgba.withUnsafeBufferPointer { buf in
-            for i in 0..<planeSize {
-                let s = i * 4
-                inPtr[i] = Float32(buf[s + 2]) * inv255
-                inPtr[planeSize + i] = Float32(buf[s + 1]) * inv255
-                inPtr[2 * planeSize + i] = Float32(buf[s]) * inv255
+            for y in 0..<inputSize {
+                let rowSrc = y * inputSize
+                let rowDst = y * iY
+                for x in 0..<inputSize {
+                    let s = (rowSrc + x) * 4
+                    let d = rowDst + x * iX
+                    inPtr[0 * iC + d] = Float32(buf[s + 2]) * inv255
+                    inPtr[1 * iC + d] = Float32(buf[s + 1]) * inv255
+                    inPtr[2 * iC + d] = Float32(buf[s]) * inv255
+                }
             }
         }
 
@@ -521,16 +1003,10 @@ final class ComicTextDetectorOnnx {
         let f16Ptr = isFp16 ? segArray.dataPointer.assumingMemoryBound(to: Float16.self) : nil
         let f32Ptr = isFp16 ? nil : segArray.dataPointer.assumingMemoryBound(to: Float32.self)
 
-        func readSeg(_ y: Int, _ x: Int) -> Float {
-            let offset = y * sY + x * sX
-            return isFp16 ? Float(f16Ptr![offset]) : f32Ptr![offset]
-        }
-
         var fullMask = [UInt8](repeating: 0, count: imgW * imgH)
         let sxScale = Float(newW) / Float(imgW)
         let syScale = Float(newH) / Float(imgH)
 
-        // Precompute column mapping table once instead of float division per pixel.
         var sxTable = [Int](repeating: 0, count: imgW)
         for x in 0..<imgW {
             sxTable[x] = min(newW - 1, Int(Float(x) * sxScale))
@@ -549,72 +1025,60 @@ final class ComicTextDetectorOnnx {
             }
         }
 
-        // Fast connected-component grid extraction over unpadded `seg` to supply coherent text block regions.
-        let gridSize = 64
-        var grid = [Bool](repeating: false, count: gridSize * gridSize)
-        let cellW = max(1, newW / gridSize)
-        let cellH = max(1, newH / gridSize)
-        for gy in 0..<gridSize {
-            let y0 = gy * cellH
-            let y1 = min(newH, y0 + cellH)
-            for gx in 0..<gridSize {
-                let x0 = gx * cellW
-                let x1 = min(newW, x0 + cellW)
-                var active = false
-                var sy = y0
-                while sy < y1 && !active {
-                    var sx = x0
-                    while sx < x1 {
-                        if readSeg(sy, sx) >= 0.25 {
-                            active = true
-                            break
-                        }
-                        sx += 2
-                    }
-                    sy += 2
-                }
-                grid[gy * gridSize + gx] = active
+        guard extractBoxes else {
+            return MangaDetectionResult(
+                textBoxes: [],
+                bubbleBoxes: [],
+                freeTextBoxes: [],
+                dbLineBoxes: [],
+                strokeMask: fullMask
+            )
+        }
+
+        // High-res 256x256 connected-components via Rust FFI (4x sharper than legacy 64x64 grid).
+        var validSeg = [Float](repeating: 0, count: newW * newH)
+        for y in 0..<newH {
+            let rowBase = y * sY
+            let outRow = y * newW
+            for x in 0..<newW {
+                let off = rowBase + x * sX
+                validSeg[outRow + x] = isFp16 ? Float(f16Ptr![off]) : f32Ptr![off]
             }
         }
 
-        var visited = [Bool](repeating: false, count: gridSize * gridSize)
-        var textBoxes: [CGRect] = []
+        let maxBoxes = 256
+        var outXyxy = [Float](repeating: 0, count: maxBoxes * 4)
+        let kept = validSeg.withUnsafeBufferPointer { sPtr in
+            outXyxy.withUnsafeMutableBufferPointer { oPtr in
+                manga_extract_seg_boxes(
+                    sPtr.baseAddress,
+                    Int32(newW),
+                    1,
+                    Int32(newW),
+                    Int32(newH),
+                    256,
+                    0.28,
+                    oPtr.baseAddress,
+                    Int32(maxBoxes)
+                )
+            }
+        }
+
+        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
         let ratioX = CGFloat(imgW) / CGFloat(newW)
         let ratioY = CGFloat(imgH) / CGFloat(newH)
-        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
-
-        for gy in 0..<gridSize {
-            for gx in 0..<gridSize {
-                let startIdx = gy * gridSize + gx
-                guard grid[startIdx] && !visited[startIdx] else { continue }
-                var queue = [(gx, gy)]
-                visited[startIdx] = true
-                var minGx = gx, maxGx = gx, minGy = gy, maxGy = gy
-                var head = 0
-                while head < queue.count {
-                    let (cx, cy) = queue[head]
-                    head += 1
-                    minGx = min(minGx, cx); maxGx = max(maxGx, cx)
-                    minGy = min(minGy, cy); maxGy = max(maxGy, cy)
-                    for dy in -1...1 {
-                        for dx in -1...1 {
-                            let nx = cx + dx
-                            let ny = cy + dy
-                            guard nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize else { continue }
-                            let nIdx = ny * gridSize + nx
-                            if grid[nIdx] && !visited[nIdx] {
-                                visited[nIdx] = true
-                                queue.append((nx, ny))
-                            }
-                        }
-                    }
-                }
-                let x = CGFloat(minGx * cellW) * ratioX
-                let y = CGFloat(minGy * cellH) * ratioY
-                let w = CGFloat((maxGx - minGx + 1) * cellW) * ratioX
-                let h = CGFloat((maxGy - minGy + 1) * cellH) * ratioY
-                let box = CGRect(x: x, y: y, width: w, height: h).insetBy(dx: -6, dy: -6).intersection(imgBounds)
-                if !box.isNull && box.width >= 12 && box.height >= 12 {
+        var textBoxes: [CGRect] = []
+        if kept > 0 {
+            textBoxes.reserveCapacity(Int(kept))
+            for i in 0..<Int(kept) {
+                let x1 = CGFloat(outXyxy[i * 4 + 0]) * ratioX
+                let y1 = CGFloat(outXyxy[i * 4 + 1]) * ratioY
+                let x2 = CGFloat(outXyxy[i * 4 + 2]) * ratioX
+                let y2 = CGFloat(outXyxy[i * 4 + 3]) * ratioY
+                let box = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+                    .insetBy(dx: -4, dy: -4)
+                    .intersection(imgBounds)
+                if !box.isNull && box.width >= 10 && box.height >= 10 {
                     textBoxes.append(box)
                 }
             }
@@ -623,12 +1087,14 @@ final class ComicTextDetectorOnnx {
         return MangaDetectionResult(
             textBoxes: textBoxes,
             bubbleBoxes: [],
+            freeTextBoxes: [],
+            dbLineBoxes: [],
             strokeMask: fullMask
         )
     }
 }
 
-// MARK: - 3. AOT Inpainting CoreML (`AOTInpainter.mlmodelc`, MIT, INT8/FP16 Neural Engine)
+// MARK: - 6. AOT Inpainting CoreML (`AOTInpainter.mlmodelc`, MIT, INT8/FP16 Neural Engine)
 
 final class AOTOnnxInpainter {
 
