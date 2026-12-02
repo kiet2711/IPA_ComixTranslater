@@ -20,27 +20,57 @@ void main() {
 
     expect(find.text('Gemini API Key'), findsOneWidget);
     expect(find.text('Chọn Model dịch'), findsOneWidget);
-    expect(find.text('Tách khung & nét chữ (OCR: Apple Vision)'), findsOneWidget);
     expect(find.text('Gemini 3.5 Flash-Lite'), findsOneWidget);
     expect(find.text('Gemini 3.1 Flash-Lite'), findsOneWidget);
     expect(find.text('Gemma 4 26B'), findsOneWidget);
     expect(find.text('Gemma 4 31B'), findsOneWidget);
+    expect(find.text('Apple Translation (Offline)'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Grok API'), findsOneWidget);
+    final settingsScrollable = find.descendant(
+      of: find.byType(SettingsScreen),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ),
+    );
+
+    // Select offline Apple Translation mode and verify language card appears
+    await tester.tap(find.text('Apple Translation (Offline)'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Kiểm tra / Tải gói dịch offline'),
+      80,
+      scrollable: settingsScrollable,
+    );
+    expect(find.text('Ngôn ngữ nguồn (Apple Translation)'), findsOneWidget);
+    expect(find.text('Kiểm tra / Tải gói dịch offline'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Tách khung & nét chữ (OCR: Apple Vision)'),
+      80,
+      scrollable: settingsScrollable,
+    );
+    expect(find.text('Tách khung & nét chữ (OCR: Apple Vision)'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('+ Comic Text Detector'),
+      80,
+      scrollable: settingsScrollable,
+    );
     expect(find.text('Chỉ dùng Apple Vision'), findsOneWidget);
     expect(find.text('+ Comic Text & Bubble Detector'), findsOneWidget);
     expect(find.text('+ Comic Text Detector'), findsOneWidget);
 
     await tester.scrollUntilVisible(
       find.text('Chọn Model xoá nền'),
-      200,
-      scrollable: find
-          .descendant(
-            of: find.byType(SettingsScreen),
-            matching: find.byType(Scrollable),
-          )
-          .first,
+      80,
+      scrollable: settingsScrollable,
     );
     expect(find.text('Chọn Model xoá nền'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('LaMa CoreML'),
+      80,
+      scrollable: settingsScrollable,
+    );
     expect(find.text('CoreImage / CoreGraphics'), findsOneWidget);
     expect(find.text('MI-GAN CoreML'), findsOneWidget);
     expect(find.text('AOT Inpainting'), findsOneWidget);
@@ -50,12 +80,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('Giấy phép mã nguồn mở'),
       200,
-      scrollable: find
-          .descendant(
-            of: find.byType(SettingsScreen),
-            matching: find.byType(Scrollable),
-          )
-          .first,
+      scrollable: settingsScrollable,
     );
     expect(find.text('Font chữ'), findsOneWidget);
     expect(find.text('Tự cân cỡ theo chữ gốc'), findsOneWidget);

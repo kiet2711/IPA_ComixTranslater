@@ -24,6 +24,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _verifyingKey = false;
   String? _verifyMessage;
   bool? _verifyOk;
+  bool _checkingOfflinePack = false;
+  String? _offlinePackMessage;
+  bool? _offlinePackOk;
+
+  static const List<({String label, String value})> _offlineLanguages = [
+    (label: 'Tự động', value: 'auto'),
+    (label: 'Nhật (JA)', value: 'ja'),
+    (label: 'Hàn (KO)', value: 'ko'),
+    (label: 'Trung (ZH)', value: 'zh-Hans'),
+    (label: 'Anh (EN)', value: 'en'),
+  ];
 
   static const List<({String label, String value})> _fontPresets = [
     (label: 'Mặc định', value: 'system'),
@@ -90,6 +101,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _fontNameController.text = _displayFontField(value);
     widget.settings.setTranslatedFontName(value);
     widget.onConfigSynced?.call();
+  }
+
+  Future<void> _prepareOfflinePack() async {
+    final code = widget.settings.offlineSourceLanguage == 'auto'
+        ? 'ja'
+        : widget.settings.offlineSourceLanguage;
+    setState(() {
+      _checkingOfflinePack = true;
+      _offlinePackMessage = null;
+      _offlinePackOk = null;
+    });
+
+    final statusRes = await NativeGlobalBridge.checkOfflineLanguageStatus(code);
+    if (!mounted) return;
+    if (statusRes.status == 'installed') {
+      setState(() {
+        _checkingOfflinePack = false;
+        _offlinePackOk = true;
+        _offlinePackMessage = statusRes.message;
+      });
+      return;
+    }
+    if (statusRes.status == 'unsupported') {
+      setState(() {
+        _checkingOfflinePack = false;
+        _offlinePackOk = false;
+        _offlinePackMessage = statusRes.message;
+      });
+      return;
+    }
+
+    final prepRes = await NativeGlobalBridge.prepareOfflineLanguage(code);
+    if (!mounted) return;
+    setState(() {
+      _checkingOfflinePack = false;
+      _offlinePackOk = prepRes.ok;
+      _offlinePackMessage = prepRes.message;
+    });
   }
 
   void _showLicensesSheet() {
@@ -175,7 +224,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
               const SizedBox(height: 8),
               const Text(
-                'OCR chữ trên ảnh sử dụng Apple Vision OCR tích hợp sẵn iOS 18+.',
+                'OCR chữ trên ảnh sử dụng Apple Vision OCR và dịch offline (khi chọn) dùng Apple Translation tích hợp sẵn iOS 18+.',
                 style: TextStyle(color: Colors.white38, fontSize: 11.5),
               ),
             ],
@@ -288,6 +337,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ],
                       ),
+                      if (!settings.selectedModel.requiresApiKey) ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Đang chọn Apple Translation (Offline) — không bắt buộc nhập API Key.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF86EFAC),
+                          ),
+                        ),
+                      ],
                       if (_verifyMessage != null) ...[
                         const SizedBox(height: 8),
                         Text(
@@ -319,6 +378,98 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     widget.onConfigSynced?.call();
                   },
                 ),
+                if (settings.selectedModel ==
+                    TranslationModel.appleTranslationOffline) ...[
+                  const SizedBox(height: 10),
+                  _CardBox(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Ngôn ngữ nguồn (Apple Translation)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 7,
+                          runSpacing: 7,
+                          children: [
+                            for (final lang in _offlineLanguages)
+                              ChoiceChip(
+                                label: Text(
+                                  lang.label,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: settings.offlineSourceLanguage ==
+                                            lang.value
+                                        ? Colors.white
+                                        : Colors.white70,
+                                  ),
+                                ),
+                                selected: settings.offlineSourceLanguage ==
+                                    lang.value,
+                                selectedColor: const Color(0xFF4F46E5),
+                                backgroundColor: const Color(0xFF1E2333),
+                                side: const BorderSide(color: Colors.white10),
+                                onSelected: (_) {
+                                  settings.setOfflineSourceLanguage(lang.value);
+                                  widget.onConfigSynced?.call();
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFFA5B4FC),
+                              side: const BorderSide(color: Colors.white12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                            ),
+                            onPressed:
+                                _checkingOfflinePack ? null : _prepareOfflinePack,
+                            icon: _checkingOfflinePack
+                                ? const CupertinoActivityIndicator(radius: 8)
+                                : const Icon(
+                                    CupertinoIcons.cloud_download,
+                                    size: 16,
+                                  ),
+                            label: Text(
+                              _checkingOfflinePack
+                                  ? 'Đang kiểm tra gói...'
+                                  : 'Kiểm tra / Tải gói dịch offline',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (_offlinePackMessage != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            _offlinePackMessage!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _offlinePackOk == true
+                                  ? const Color(0xFF86EFAC)
+                                  : const Color(0xFFFCA5A5),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 18),
 
                 // 3. Tách khung & mask hỗ trợ (OCR luôn dùng Apple Vision)

@@ -233,6 +233,29 @@ class RunnerTests: XCTestCase {
             }
         }
 
+        // Verify offline Apple Translation language detection keeps Japanese Kanji aligned & splits English SFX
+        let detectedOfflineLangs = AppleTranslationService.shared.detectSourceLanguages(
+            for: [
+                OcrClusterInput(id: 0, text: "待て！"),
+                OcrClusterInput(id: 1, text: "大丈夫"),
+                OcrClusterInput(id: 2, text: "CRASH"),
+                OcrClusterInput(id: 3, text: "잠깐만"),
+            ],
+            preferredSourceCode: "auto"
+        )
+        XCTAssertEqual(detectedOfflineLangs[0], "ja")
+        XCTAssertEqual(detectedOfflineLangs[1], "ja", "Kanji-only cluster on a Kana page should stay ja")
+        XCTAssertEqual(detectedOfflineLangs[2], "en", "ASCII SFX should route to English")
+        XCTAssertEqual(detectedOfflineLangs[3], "ko")
+
+        let availExp = expectation(description: "Check Apple Translation LanguageAvailability cleanly")
+        AppleTranslationService.shared.checkLanguageStatus(sourceCode: "ja") { status, message in
+            XCTAssertTrue(["installed", "supported", "unsupported"].contains(status))
+            XCTAssertFalse(message.isEmpty)
+            availExp.fulfill()
+        }
+        wait(for: [availExp], timeout: 10.0)
+
         // 1. Bubble Detector + AOT Inpainting
         let tBubbleStart = CFAbsoluteTimeGetCurrent()
         let bubblePipe = try inpainter.detectTextClusters(

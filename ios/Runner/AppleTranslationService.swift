@@ -405,42 +405,45 @@ final class AppleTranslationService {
         }
 
         return try await withCheckedThrowingContinuation { continuation in
-            var completed = false
-            var timeoutTask: Task<Void, Never>?
+            MainActor.assumeIsolated {
+                var completed = false
+                var timeoutTask: Task<Void, Never>?
 
-            func completeOnce(_ res: Result<[Int: String], Error>) {
-                guard !completed else { return }
-                completed = true
-                timeoutTask?.cancel()
-                self.activeJob = nil
+                @MainActor
+                func completeOnce(_ res: Result<[Int: String], Error>) {
+                    guard !completed else { return }
+                    completed = true
+                    timeoutTask?.cancel()
+                    self.activeJob = nil
+                    self.activeJobClaimed = false
+                    self.bridgeState?.configuration = nil
+                    continuation.resume(with: res)
+                }
+
+                self.activeJob = PendingTranslationJob(
+                    items: items,
+                    prepareOnly: prepareOnly,
+                    finish: { res in
+                        Task { @MainActor in
+                            completeOnce(res)
+                        }
+                    }
+                )
                 self.activeJobClaimed = false
-                self.bridgeState?.configuration = nil
-                continuation.resume(with: res)
-            }
 
-            self.activeJob = PendingTranslationJob(
-                items: items,
-                prepareOnly: prepareOnly,
-                finish: { res in
-                    Task { @MainActor in
-                        completeOnce(res)
+                let timeoutSeconds: UInt64 = prepareOnly ? 90 : 45
+                timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+                    if !Task.isCancelled {
+                        completeOnce(.failure(AppleTranslationError.timedOut))
                     }
                 }
-            )
-            self.activeJobClaimed = false
 
-            let timeoutSeconds: UInt64 = prepareOnly ? 90 : 45
-            timeoutTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                if !Task.isCancelled {
-                    completeOnce(.failure(AppleTranslationError.timedOut))
-                }
+                self.bridgeState?.configuration = TranslationSession.Configuration(
+                    source: sourceLanguage,
+                    target: Self.targetLanguage
+                )
             }
-
-            self.bridgeState?.configuration = TranslationSession.Configuration(
-                source: sourceLanguage,
-                target: Self.targetLanguage
-            )
         }
     }
 
@@ -511,7 +514,7 @@ final class AppleTranslationService {
         }
         if let tErr = error as? TranslationError {
             let label = displayName(for: sourceCode)
-            if #available(iOS 26.0, *), tErr == TranslationError.notInstalled {
+            if #available(iOS 26.0, *), case TranslationError.notInstalled = tErr {
                 return AppleTranslationError.interrupted("Chưa cài gói offline \(label) → Tiếng Việt. Mở Cài đặt → chọn Apple Translation → bấm Tải gói offline.")
             }
             switch tErr {
