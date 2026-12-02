@@ -116,8 +116,8 @@ final class FullChapterTranslator {
 
         let snapshotParams = CaptureSettingsSnapshot(
             selectedModelId: settings.selectedModel.rawValue,
-            inpaintModelId: settings.inpaintStrategy.rawValue,
-            detectorModelId: settings.detectorStrategy.rawValue,
+            inpaintModelId: settings.effectiveInpaintModelId,
+            detectorModelId: settings.effectiveDetectorModelId,
             ocrEngine: settings.ocrEngine.rawValue,
             apiKey: settings.geminiApiKey,
             translationStyle: settings.translationStyle,

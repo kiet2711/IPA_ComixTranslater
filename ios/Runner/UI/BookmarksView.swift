@@ -63,3 +63,8 @@ struct BookmarksView: View {
         .buttonStyle(.plain)
     }
 }
+
+#Preview("Dấu trang") {
+    BookmarksView(settings: .shared, onOpenSite: { _ in })
+        .preferredColorScheme(.dark)
+}

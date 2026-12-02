@@ -114,9 +114,14 @@ final class RunnerUITests: XCTestCase {
         showBarsBtn.tap()
         sleep(1)
 
-        // 5. Switch to Dấu trang tab and tap Comix.to bookmark link
+        // 5. Return to Start Page (where bottom tab bar is shown) and switch to Dấu trang tab
+        let homeBtn = app.buttons["Trang chủ trình duyệt"].firstMatch
+        if homeBtn.waitForExistence(timeout: 3) {
+            homeBtn.tap()
+            sleep(1)
+        }
         let bookmarksTab = app.tabBars.buttons["Dấu trang"].firstMatch
-        XCTAssertTrue(bookmarksTab.waitForExistence(timeout: 5), "Dấu trang tab should be visible after restoring bars")
+        XCTAssertTrue(bookmarksTab.waitForExistence(timeout: 5), "Dấu trang tab should be visible on Start Page")
         bookmarksTab.tap()
 
         let comixBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Comix.to'")).firstMatch
@@ -129,7 +134,15 @@ final class RunnerUITests: XCTestCase {
         sleep(1)
         XCTAssertEqual(app.state, .runningForeground, "App must stay alive scrolling Comix.to")
 
-        // 6. Verify Settings tab and return cleanly to Browser tab
+        // 6. Verify Settings tab (from Start Page tab bar) and return cleanly to Browser tab
+        if showBarsIfHidden.exists {
+            showBarsIfHidden.tap()
+            sleep(1)
+        }
+        if homeBtn.waitForExistence(timeout: 3) {
+            homeBtn.tap()
+            sleep(1)
+        }
         let settingsTab = app.tabBars.buttons["Cài đặt"].firstMatch
         if settingsTab.waitForExistence(timeout: 4) {
             settingsTab.tap()

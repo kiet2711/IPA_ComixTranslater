@@ -3,6 +3,58 @@ import Observation
 import Security
 import SwiftUI
 
+enum TranslationProviderOption: String, CaseIterable, Identifiable {
+    case googleGemini = "google-gemini"
+    case appleOffline = "apple-offline"
+    case xaiGrok = "xai-grok"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .googleGemini: return "Google Gemini"
+        case .appleOffline: return "Apple Translation"
+        case .xaiGrok: return "xAI Grok"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .googleGemini: return "Gemini & Gemma • Dùng chung 1 API Key"
+        case .appleOffline: return "Dịch ngay trên iPhone, không cần mạng"
+        case .xaiGrok: return "Grok API • Sắp bổ sung"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .googleGemini: return "sparkles"
+        case .appleOffline: return "iphone.gen3"
+        case .xaiGrok: return "bolt.fill"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .googleGemini: return Color(red: 0.51, green: 0.55, blue: 0.97)
+        case .appleOffline: return .green
+        case .xaiGrok: return .orange
+        }
+    }
+
+    var isImplemented: Bool {
+        self != .xaiGrok
+    }
+
+    var requiresApiKey: Bool {
+        self != .appleOffline
+    }
+
+    var models: [TranslationModelOption] {
+        TranslationModelOption.allCases.filter { $0.provider == self }
+    }
+}
+
 enum TranslationModelOption: String, CaseIterable, Identifiable {
     case gemini35FlashLite = "gemini-3.5-flash-lite"
     case gemini31FlashLite = "gemini-3.1-flash-lite"
@@ -43,6 +95,17 @@ enum TranslationModelOption: String, CaseIterable, Identifiable {
         case .gemma4_31b: return "Mạnh"
         case .appleTranslationOffline: return "Offline"
         case .grokApi: return "Sắp có"
+        }
+    }
+
+    var provider: TranslationProviderOption {
+        switch self {
+        case .gemini35FlashLite, .gemini31FlashLite, .gemma4_26b, .gemma4_31b:
+            return .googleGemini
+        case .appleTranslationOffline:
+            return .appleOffline
+        case .grokApi:
+            return .xaiGrok
         }
     }
 
@@ -156,6 +219,39 @@ enum FontPresetOption: String, CaseIterable, Identifiable {
         case .comic: return "Truyện tranh"
         }
     }
+
+    func previewFont(size: CGFloat) -> Font {
+        switch self {
+        case .system:
+            return .system(size: size, weight: .bold)
+        case .rounded:
+            return .system(size: size, weight: .bold, design: .rounded)
+        case .condensed, .handwritten, .comic:
+            return .custom(rawValue, size: size)
+        }
+    }
+}
+
+enum FontSizeTier: Double, CaseIterable, Identifiable {
+    case small = 12.0
+    case medium = 14.0
+    case large = 17.0
+
+    var id: Double { rawValue }
+
+    var label: String {
+        switch self {
+        case .small: return "Nhỏ"
+        case .medium: return "Vừa"
+        case .large: return "Lớn"
+        }
+    }
+
+    static func nearest(to pt: Double) -> FontSizeTier {
+        if pt <= 13.0 { return .small }
+        if pt >= 15.5 { return .large }
+        return .medium
+    }
 }
 
 enum OfflineLanguageOption: String, CaseIterable, Identifiable {
@@ -176,11 +272,103 @@ enum OfflineLanguageOption: String, CaseIterable, Identifiable {
         case .en: return "Anh (EN)"
         }
     }
+
+    var shortLabel: String {
+        switch self {
+        case .auto: return "Tự động"
+        case .ja: return "Nhật"
+        case .ko: return "Hàn"
+        case .zhHans: return "Trung"
+        case .en: return "Anh"
+        }
+    }
+
+    var codeTag: String {
+        switch self {
+        case .auto: return "Auto"
+        case .ja: return "JP"
+        case .ko: return "KR"
+        case .zhHans: return "ZH"
+        case .en: return "EN"
+        }
+    }
+
+    var ocrSummary: String {
+        switch self {
+        case .auto: return "Tự nhận diện Nhật / Hàn / Trung / Anh"
+        case .ja: return "Khóa OCR Nhật dọc (Manga-OCR)"
+        case .ko: return "Khóa OCR Hàn (BrainOCR)"
+        case .zhHans: return "Khóa OCR Trung (PP-OCRv5)"
+        case .en: return "Khóa OCR Anh / Latin (Vision + PP-OCRv5)"
+        }
+    }
 }
 
-enum BrowserViewMode: String, CaseIterable {
-    case webPage
-    case extractedCenterOnly
+enum TranslationQualityMode: String, CaseIterable, Identifiable {
+    case fast = "fast"
+    case balanced = "balanced"
+    case quality = "quality"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fast: return "Nhanh"
+        case .balanced: return "Cân bằng"
+        case .quality: return "Đẹp nhất"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .fast: return "bolt.fill"
+        case .balanced: return "sparkles"
+        case .quality: return "paintbrush.pointed.fill"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .fast: return .orange
+        case .balanced: return Color(red: 0.51, green: 0.55, blue: 0.97)
+        case .quality: return .purple
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .fast:
+            return "Tách khung nhanh + Rust Diffusion • Mượt khi đọc lướt & dịch Full."
+        case .balanced:
+            return "RT-DETR + PP-OCRv5 + AOT • Chuẩn bóng thoại kép & nền tranh."
+        case .quality:
+            return "Thêm ComicTextSeg 1024px + MI-GAN • Xóa chữ đè tranh màu mượt nhất."
+        }
+    }
+
+    var detectorModelId: String {
+        switch self {
+        case .fast: return "vision-only"
+        case .balanced: return "hybrid-ai"
+        case .quality: return "hybrid-quality"
+        }
+    }
+
+    var detectorOption: DetectorOption {
+        switch self {
+        case .fast: return .visionOnly
+        case .balanced: return .hybridAi
+        case .quality: return .comicTextDetector
+        }
+    }
+
+    var inpaintOption: InpaintOption {
+        switch self {
+        case .fast: return .coreGraphicsSmartFill
+        case .balanced: return .aotOnnx
+        case .quality: return .miganCoreMl
+        }
+    }
 }
 
 struct SitePreset: Identifiable, Codable, Equatable {
@@ -230,7 +418,47 @@ final class AppSettingsStore {
     private let keychainAccount = "gemini"
 
     var selectedModel: TranslationModelOption = .gemini35FlashLite {
-        didSet { defaults.set(selectedModel.rawValue, forKey: "tt_model_id") }
+        didSet {
+            defaults.set(selectedModel.rawValue, forKey: "tt_model_id")
+            if selectedModel.requiresApiKey && selectedModel.isImplemented && lastOnlineModel != selectedModel {
+                lastOnlineModel = selectedModel
+            }
+        }
+    }
+    var lastOnlineModel: TranslationModelOption = .gemini35FlashLite {
+        didSet {
+            guard lastOnlineModel.requiresApiKey && lastOnlineModel.isImplemented else { return }
+            defaults.set(lastOnlineModel.rawValue, forKey: "tt_last_online_model_id")
+        }
+    }
+    var isOfflineTranslation: Bool {
+        get { !selectedModel.requiresApiKey }
+        set {
+            if newValue {
+                selectedModel = .appleTranslationOffline
+            } else {
+                selectedModel = (lastOnlineModel.requiresApiKey && lastOnlineModel.isImplemented)
+                    ? lastOnlineModel
+                    : .gemini35FlashLite
+            }
+        }
+    }
+    var qualityMode: TranslationQualityMode = .balanced {
+        didSet {
+            defaults.set(qualityMode.rawValue, forKey: "tt_quality_mode")
+            detectorStrategy = qualityMode.detectorOption
+            inpaintStrategy = qualityMode.inpaintOption
+        }
+    }
+    var effectiveDetectorModelId: String {
+        qualityMode.detectorModelId
+    }
+    var effectiveInpaintModelId: String {
+        qualityMode.inpaintOption.rawValue
+    }
+    var sourceLanguageOption: OfflineLanguageOption {
+        get { OfflineLanguageOption(rawValue: offlineSourceLanguage) ?? .auto }
+        set { offlineSourceLanguage = newValue.rawValue }
     }
     var inpaintStrategy: InpaintOption = .aotOnnx {
         didSet { defaults.set(inpaintStrategy.rawValue, forKey: "tt_inpaint_model") }
@@ -262,8 +490,23 @@ final class AppSettingsStore {
         didSet { defaults.set(filterSmallIconsAndBanners, forKey: "tt_filter_small") }
     }
 
-    var lockReaderBarsHidden: Bool = false {
-        didSet { defaults.set(lockReaderBarsHidden, forKey: "tt_lock_bars_hidden") }
+    var lockReaderBarsHidden: Bool = false
+    var floatingGlassClear: Bool = false {
+        didSet { defaults.set(floatingGlassClear, forKey: "tt_floating_glass_clear") }
+    }
+    var floatingGlassOpacity: Double = 0.85 {
+        didSet {
+            let clamped = Self.clampedFloatingOpacity(floatingGlassOpacity)
+            if clamped != floatingGlassOpacity {
+                floatingGlassOpacity = clamped
+                return
+            }
+            defaults.set(clamped, forKey: "tt_floating_glass_opacity")
+        }
+    }
+
+    static func clampedFloatingOpacity(_ value: Double) -> Double {
+        min(1.0, max(0.25, value))
     }
 
     var adBlockEnabled: Bool = true {
@@ -303,6 +546,18 @@ final class AppSettingsStore {
 
     var geminiApiKey: String = "" {
         didSet { saveKeychainApiKey(geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    var hasConfiguredApiKeyForSelectedProvider: Bool {
+        guard selectedModel.requiresApiKey else { return true }
+        switch selectedModel.provider {
+        case .googleGemini:
+            return !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .appleOffline:
+            return true
+        case .xaiGrok:
+            return false
+        }
     }
 
     var recentHistory: [SitePreset] = []
@@ -363,64 +618,51 @@ final class AppSettingsStore {
     }
 
     private init() {
+        if let onlineRaw = defaults.string(forKey: "tt_last_online_model_id"),
+           let onlineOpt = TranslationModelOption(rawValue: onlineRaw),
+           onlineOpt.isImplemented, onlineOpt.requiresApiKey {
+            lastOnlineModel = onlineOpt
+        }
+
         if let raw = defaults.string(forKey: "tt_model_id"),
            let opt = TranslationModelOption(rawValue: raw), opt.isImplemented {
             selectedModel = opt
-        }
-        if let raw = defaults.string(forKey: "tt_inpaint_model"),
-           let opt = InpaintOption(rawValue: raw), opt.isImplemented {
-            inpaintStrategy = opt
-        }
-        if let raw = defaults.string(forKey: "tt_detector_model"),
-           let opt = DetectorOption(rawValue: raw) {
-            detectorStrategy = opt
-        }
-        if let raw = defaults.string(forKey: "tt_ocr_engine"),
-           let opt = OcrEngineOption(rawValue: raw) {
-            ocrEngine = opt
-        }
-        // One-time upgrade from legacy CPU/Vision defaults to bundled CoreML ANE defaults.
-        if !defaults.bool(forKey: "tt_migrated_coreml_v2") {
-            if detectorStrategy == .visionOnly {
-                detectorStrategy = .hybridAi
+            if opt.requiresApiKey {
+                lastOnlineModel = opt
             }
-            if inpaintStrategy == .coreGraphicsSmartFill {
-                inpaintStrategy = .aotOnnx
-            }
-            defaults.set(true, forKey: "tt_migrated_coreml_v2")
         }
+
+        if let raw = defaults.string(forKey: "tt_quality_mode"),
+           let mode = TranslationQualityMode(rawValue: raw) {
+            qualityMode = mode
+        } else {
+            qualityMode = .balanced
+        }
+
+        // Fixed optimal AI & web-extraction settings (kept automatic so users never need manual tuning)
+        inpaintStrategy = qualityMode.inpaintOption
+        detectorStrategy = qualityMode.detectorOption
+        ocrEngine = .auto
+        useAppleVisionOcr = true
+        verticalMangaText = true
+        groupSpeechBubbles = true
+        autoFontSizeBySource = true
+        comicUppercaseDialogue = true
+        ignoreHeaderFooterNav = true
+        centerColumnOnly = true
+        filterSmallIconsAndBanners = true
+
         if let s = defaults.string(forKey: "tt_style") { translationStyle = s }
         if let osl = defaults.string(forKey: "tt_offline_src_lang") { offlineSourceLanguage = osl }
         if defaults.object(forKey: "tt_font_size") != nil {
-            translatedFontSize = defaults.double(forKey: "tt_font_size")
+            translatedFontSize = FontSizeTier.nearest(to: defaults.double(forKey: "tt_font_size")).rawValue
         }
         if let fn = defaults.string(forKey: "tt_font_name") { translatedFontName = fn }
-        if defaults.object(forKey: "tt_auto_font_size") != nil {
-            autoFontSizeBySource = defaults.bool(forKey: "tt_auto_font_size")
+        if defaults.object(forKey: "tt_floating_glass_clear") != nil {
+            floatingGlassClear = defaults.bool(forKey: "tt_floating_glass_clear")
         }
-        if defaults.object(forKey: "tt_comic_uppercase") != nil {
-            comicUppercaseDialogue = defaults.bool(forKey: "tt_comic_uppercase")
-        }
-        if defaults.object(forKey: "tt_vision_ocr") != nil {
-            useAppleVisionOcr = defaults.bool(forKey: "tt_vision_ocr")
-        }
-        if defaults.object(forKey: "tt_vertical_manga") != nil {
-            verticalMangaText = defaults.bool(forKey: "tt_vertical_manga")
-        }
-        if defaults.object(forKey: "tt_group_bubbles") != nil {
-            groupSpeechBubbles = defaults.bool(forKey: "tt_group_bubbles")
-        }
-        if defaults.object(forKey: "tt_ignore_header") != nil {
-            ignoreHeaderFooterNav = defaults.bool(forKey: "tt_ignore_header")
-        }
-        if defaults.object(forKey: "tt_center_only") != nil {
-            centerColumnOnly = defaults.bool(forKey: "tt_center_only")
-        }
-        if defaults.object(forKey: "tt_filter_small") != nil {
-            filterSmallIconsAndBanners = defaults.bool(forKey: "tt_filter_small")
-        }
-        if defaults.object(forKey: "tt_lock_bars_hidden") != nil {
-            lockReaderBarsHidden = defaults.bool(forKey: "tt_lock_bars_hidden")
+        if defaults.object(forKey: "tt_floating_glass_opacity") != nil {
+            floatingGlassOpacity = Self.clampedFloatingOpacity(defaults.double(forKey: "tt_floating_glass_opacity"))
         }
         if defaults.object(forKey: "tt_adblock") != nil {
             adBlockEnabled = defaults.bool(forKey: "tt_adblock")

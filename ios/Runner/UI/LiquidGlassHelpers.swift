@@ -4,6 +4,7 @@ private struct AdaptiveGlassModifier<S: Shape>: ViewModifier {
     let shape: S
     let tint: Color?
     let interactive: Bool
+    let clear: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
@@ -12,6 +13,7 @@ private struct AdaptiveGlassModifier<S: Shape>: ViewModifier {
             content
                 .background {
                     shape.fill(.ultraThinMaterial)
+                        .opacity(clear ? 0.48 : 0.92)
                         .overlay {
                             if let tint {
                                 shape.fill(tint.opacity(0.18))
@@ -19,14 +21,14 @@ private struct AdaptiveGlassModifier<S: Shape>: ViewModifier {
                         }
                 }
                 .overlay {
-                    shape.stroke(Color.white.opacity(0.16), lineWidth: 0.75)
+                    shape.stroke(Color.white.opacity(clear ? 0.22 : 0.16), lineWidth: 0.75)
                 }
         }
     }
 
     @available(iOS 26.0, *)
     private var resolvedGlass: Glass {
-        var glass = Glass.regular
+        var glass: Glass = clear ? .clear : .regular
         if let tint {
             glass = glass.tint(tint)
         }
@@ -59,15 +61,17 @@ extension View {
     func adaptiveGlass<S: Shape>(
         in shape: S,
         tint: Color? = nil,
-        interactive: Bool = false
+        interactive: Bool = false,
+        clear: Bool = false
     ) -> some View {
-        modifier(AdaptiveGlassModifier(shape: shape, tint: tint, interactive: interactive))
+        modifier(AdaptiveGlassModifier(shape: shape, tint: tint, interactive: interactive, clear: clear))
     }
 
     func adaptiveGlassCapsule(
         tint: Color? = nil,
-        interactive: Bool = false
+        interactive: Bool = false,
+        clear: Bool = false
     ) -> some View {
-        modifier(AdaptiveGlassModifier(shape: Capsule(), tint: tint, interactive: interactive))
+        modifier(AdaptiveGlassModifier(shape: Capsule(), tint: tint, interactive: interactive, clear: clear))
     }
 }

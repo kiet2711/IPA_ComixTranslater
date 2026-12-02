@@ -73,3 +73,25 @@ struct ExtractedImagesSheetView: View {
         .presentationDetents([.medium, .large])
     }
 }
+
+#Preview("Danh sách ảnh mẫu") {
+    ExtractedImagesSheetView(
+        images: [
+            ExtractedWebImage(id: "img-1", index: 1, url: "https://cdn.example.com/ch12/01.webp", width: 800, height: 1450),
+            ExtractedWebImage(id: "img-2", index: 2, url: "https://cdn.example.com/ch12/02.webp", width: 800, height: 1380),
+            ExtractedWebImage(id: "img-3", index: 3, url: "https://cdn.example.com/ch12/03.webp", width: 800, height: 1520),
+        ],
+        onOpenCleanReader: {},
+        onRescan: {}
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Chưa có ảnh") {
+    ExtractedImagesSheetView(
+        images: [],
+        onOpenCleanReader: {},
+        onRescan: {}
+    )
+    .preferredColorScheme(.dark)
+}

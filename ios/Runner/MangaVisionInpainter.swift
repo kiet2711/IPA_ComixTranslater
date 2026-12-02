@@ -257,6 +257,10 @@ final class MangaVisionInpainter {
             if PPOCRDetCoreML.shared.isAvailable {
                 dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
             }
+        case "hybrid-quality":
+            rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
+            dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+            segRes = ComicTextDetectorOnnx.shared.detect(cgImage: cgImage)
         default: // "hybrid-ai"
             rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
             dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
@@ -267,7 +271,7 @@ final class MangaVisionInpainter {
         // 2. Run Apple Vision probe / fallback (gives fast language probe + English/SFX cross-check)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.automaticallyDetectsLanguage = true
+        request.automaticallyDetectsLanguage = (offlineSourceLanguage == "auto")
         switch offlineSourceLanguage {
         case "ja": request.recognitionLanguages = ["ja-JP", "en-US"]
         case "ko": request.recognitionLanguages = ["ko-KR", "en-US"]
@@ -462,6 +466,11 @@ final class MangaVisionInpainter {
                 if abs(b1.minY - b2.minY) > 40 { return b1.minY < b2.minY }
                 return verticalMangaText ? (b1.maxX > b2.maxX) : (b1.minX < b2.minX)
             }
+            let preferJapaneseOcr = ocrEngine != "apple-vision"
+                && (offlineSourceLanguage == "ja" || (offlineSourceLanguage == "auto" && visionRawList.contains { hasKana($0.text) }))
+            let preferKoreanOcr = ocrEngine != "apple-vision" && offlineSourceLanguage == "ko"
+            let preferChineseOcr = ocrEngine != "apple-vision" && offlineSourceLanguage == "zh-Hans"
+
             let clusters = sorted.enumerated().map { idx, idxs -> TextCluster in
                 let members = idxs.map { visionRawList[$0] }
                 let avgV = members.filter { $0.rect.height > $0.rect.width * 1.15 }.count >= (members.count + 1) / 2
@@ -474,10 +483,48 @@ final class MangaVisionInpainter {
                     return a.rect.minX < b.rect.minX
                 }
                 let uBox = members.reduce(CGRect.null) { $0.union($1.rect) }
+                let visionText = ordered.map(\.text).joined(separator: " ")
+                let avgConf = members.map(\.confidence).reduce(0, +) / Float(max(1, members.count))
+
+                var resolvedText = visionText
+                if preferJapaneseOcr && !isPureAsciiPrintable(visionText) && MangaOcrService.shared.isModelReady {
+                    let cropRect = uBox.insetBy(dx: -4, dy: -4).intersection(imgBounds).integral
+                    if cropRect.width >= 10, cropRect.height >= 10, let subCg = cgImage.cropping(to: cropRect),
+                       let mangaText = MangaOcrService.shared.recognize(cropCgImage: subCg), !mangaText.isEmpty {
+                        resolvedText = mangaText
+                    }
+                } else if preferKoreanOcr && !isPureAsciiPrintable(visionText) && BrainOcrCoreML.shared.isAvailable && avgConf < 0.78 {
+                    var pieces: [String] = []
+                    for m in ordered {
+                        let r = m.rect.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
+                        if r.width >= 8, r.height >= 6, let lc = cgImage.cropping(to: r),
+                           let ko = BrainOcrCoreML.shared.recognize(cropCgImage: lc), ko.confidence >= 0.42 {
+                            pieces.append(ko.text)
+                        } else {
+                            pieces.append(m.text)
+                        }
+                    }
+                    let joined = pieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !joined.isEmpty { resolvedText = joined }
+                } else if preferChineseOcr && !isPureAsciiPrintable(visionText) && PPOCRRecCoreML.shared.isAvailable && avgConf < 0.78 {
+                    var pieces: [String] = []
+                    for m in ordered {
+                        let r = m.rect.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
+                        if r.width >= 8, r.height >= 6, let lc = cgImage.cropping(to: r),
+                           let zh = PPOCRRecCoreML.shared.recognize(cropCgImage: lc), zh.confidence >= 0.35 {
+                            pieces.append(zh.text)
+                        } else {
+                            pieces.append(m.text)
+                        }
+                    }
+                    let joined = pieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !joined.isEmpty { resolvedText = joined }
+                }
+
                 return TextCluster(
                     id: idx,
                     box: uBox,
-                    text: ordered.map(\.text).joined(separator: " "),
+                    text: resolvedText,
                     isVertical: avgV,
                     bubbleBox: nil,
                     lineBoxes: ordered.map(\.rect)

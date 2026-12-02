@@ -204,3 +204,52 @@ struct FullChapterReaderView: View {
         }
     }
 }
+
+#Preview("Đọc toàn chương") {
+    let makeSampleStrip: (Int, UIColor, String, String) -> TranslatedChapterStrip = { idx, bg, orig, trans in
+        let size = CGSize(width: 390, height: 520)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let render: (String) -> UIImage = { caption in
+            UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                bg.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let bubbleRect = CGRect(x: 45, y: 120, width: 300, height: 150)
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: bubbleRect).fill()
+                UIColor.black.setStroke()
+                let stroke = UIBezierPath(ovalIn: bubbleRect)
+                stroke.lineWidth = 3
+                stroke.stroke()
+                let p = NSMutableParagraphStyle()
+                p.alignment = .center
+                NSAttributedString(
+                    string: caption,
+                    attributes: [
+                        .font: UIFont.boldSystemFont(ofSize: 22),
+                        .foregroundColor: UIColor.black,
+                        .paragraphStyle: p,
+                    ]
+                ).draw(in: bubbleRect.insetBy(dx: 24, dy: 44))
+            }
+        }
+        return TranslatedChapterStrip(
+            index: idx,
+            originalImage: render(orig),
+            translatedImage: render(trans),
+            bubbleCount: 1,
+            pairs: [TranslatedBubblePair(original: orig, translated: trans)]
+        )
+    }
+
+    FullChapterReaderView(
+        strips: [
+            makeSampleStrip(0, UIColor(red: 0.14, green: 0.22, blue: 0.36, alpha: 1), "それは本当ですか！？", "CHUYỆN ĐÓ LÀ THẬT SAO?!"),
+            makeSampleStrip(1, UIColor(red: 0.22, green: 0.16, blue: 0.30, alpha: 1), "絶対に許さない！", "KHÔNG ĐỜI NÀO THA THỨ!"),
+        ],
+        chapterTitle: "Chapter 12 — Preview",
+        onClose: {}
+    )
+    .preferredColorScheme(.dark)
+}

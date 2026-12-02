@@ -17,6 +17,7 @@ struct MainTabView: View {
         tabContent
             .tint(Color(red: 0.51, green: 0.55, blue: 0.97))
             .task {
+                guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else { return }
                 Task.detached(priority: .utility) {
                     CoreMLModelHub.warmUpAllOnDevice()
                 }
@@ -34,11 +35,11 @@ struct MainTabView: View {
                     onOpenBookmarks: { selectedTab = 1 },
                     onOpenSettings: {
                         settings.lockReaderBarsHidden = false
-                        isBrowserImmersive = false
                         selectedTab = 2
                     }
                 )
                 .toolbarVisibility(shouldHideTabBar ? .hidden : .visible, for: .tabBar)
+                .animation(.easeOut(duration: 0.2), value: shouldHideTabBar)
             }
 
             Tab("Dấu trang", systemImage: "bookmark", value: 1) {
@@ -64,4 +65,14 @@ struct MainTabView: View {
             }
         }
     }
+}
+
+#Preview("Toàn bộ App") {
+    MainTabView(
+        settings: .shared,
+        ocrManager: .shared,
+        webController: MangaWebViewController(),
+        fullChapter: FullChapterTranslator()
+    )
+    .preferredColorScheme(.dark)
 }

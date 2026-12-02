@@ -44,7 +44,6 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     var canGoBack: Bool = false
     var canGoForward: Bool = false
     var blockedCount: Int = 0
-    var isAutoImmersive: Bool = false
     var extractedImages: [ExtractedWebImage] = []
 
     @ObservationIgnored
@@ -58,16 +57,6 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     private var urlObs: NSKeyValueObservation?
     @ObservationIgnored
     private var titleObs: NSKeyValueObservation?
-    @ObservationIgnored
-    private var scrollOffsetObs: NSKeyValueObservation?
-    @ObservationIgnored
-    private var lastScrollY: CGFloat = 0
-    @ObservationIgnored
-    private var scrollDeltaAccumulator: CGFloat = 0
-    @ObservationIgnored
-    private var pendingAutoImmersive: Bool?
-    @ObservationIgnored
-    private var immersiveApplyWorkItem: DispatchWorkItem?
     @ObservationIgnored
     private var lastAdSignature: (Bool, Bool, Bool, Bool) = (true, true, true, true)
     @ObservationIgnored
@@ -118,8 +107,6 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         progressObs?.invalidate()
         urlObs?.invalidate()
         titleObs?.invalidate()
-        scrollOffsetObs?.invalidate()
-        immersiveApplyWorkItem?.cancel()
     }
 
     private func setupObservers(for observedWebView: WKWebView) {
@@ -163,72 +150,6 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
                 }
             }
         }
-        scrollOffsetObs = observedWebView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let wv = self._webView else { return }
-                let sv = wv.scrollView
-                let y = sv.contentOffset.y
-                let delta = y - self.lastScrollY
-                self.lastScrollY = y
-
-                // When bars are explicitly locked hidden, scroll gestures never restore chrome
-                if AppSettingsStore.shared.lockReaderBarsHidden {
-                    self.pendingAutoImmersive = nil
-                    self.immersiveApplyWorkItem?.cancel()
-                    return
-                }
-
-                if sv.isDragging || sv.isDecelerating {
-                    if abs(delta) >= 0.5 && abs(delta) <= 120 {
-                        if y <= 16 {
-                            self.scrollDeltaAccumulator = 0
-                            if self.isAutoImmersive {
-                                self.pendingAutoImmersive = false
-                            }
-                        } else {
-                            if (delta > 0 && self.scrollDeltaAccumulator < 0) || (delta < 0 && self.scrollDeltaAccumulator > 0) {
-                                self.scrollDeltaAccumulator = 0
-                            }
-                            self.scrollDeltaAccumulator += delta
-
-                            if self.scrollDeltaAccumulator > 36 && y > 45 && !self.isAutoImmersive {
-                                self.pendingAutoImmersive = true
-                                self.scrollDeltaAccumulator = 0
-                            } else if self.scrollDeltaAccumulator < -26 && self.isAutoImmersive {
-                                self.pendingAutoImmersive = false
-                                self.scrollDeltaAccumulator = 0
-                            }
-                        }
-                    } else if y <= 16 && self.isAutoImmersive {
-                        self.pendingAutoImmersive = false
-                    }
-                } else if y <= 16 && self.isAutoImmersive {
-                    self.pendingAutoImmersive = false
-                }
-
-                if self.pendingAutoImmersive != nil {
-                    self.scheduleImmersiveTransitionIfSafe()
-                }
-            }
-        }
-    }
-
-    private func scheduleImmersiveTransitionIfSafe() {
-        immersiveApplyWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, let wv = self._webView else { return }
-            if wv.scrollView.isDragging {
-                self.scheduleImmersiveTransitionIfSafe()
-                return
-            }
-            guard let target = self.pendingAutoImmersive else { return }
-            self.pendingAutoImmersive = nil
-            if self.isAutoImmersive != target {
-                self.isAutoImmersive = target
-            }
-        }
-        immersiveApplyWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
     }
 
     // MARK: - Navigation & Config Sync
@@ -242,10 +163,6 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         guard let url = encodedUrl else { return }
 
         blockedCount = 0
-        isAutoImmersive = false
-        pendingAutoImmersive = nil
-        immersiveApplyWorkItem?.cancel()
-        scrollDeltaAccumulator = 0
         currentUrl = url.absoluteString
 
         ensureWebView().load(URLRequest(url: url))
@@ -424,8 +341,8 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         }
 
         let modelId = settings.selectedModel.rawValue
-        let inpaintId = settings.inpaintStrategy.rawValue
-        let detectorId = settings.detectorStrategy.rawValue
+        let inpaintId = settings.effectiveInpaintModelId
+        let detectorId = settings.effectiveDetectorModelId
         let ocrId = settings.ocrEngine.rawValue
         let apiKey = settings.geminiApiKey
         let style = settings.translationStyle
@@ -513,6 +430,9 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     private func applyContentRuleLists(on targetWebView: WKWebView) {
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+            return
+        }
         adBlockGeneration += 1
         let gen = adBlockGeneration
 

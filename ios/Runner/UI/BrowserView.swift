@@ -12,7 +12,6 @@ struct BrowserView: View {
 
     @State private var urlInput: String = ""
     @FocusState private var isUrlFocused: Bool
-    @State private var viewMode: BrowserViewMode = .webPage
     @State private var showStartPage: Bool = true
 
     @State private var isTranslatingViewport: Bool = false
@@ -22,26 +21,20 @@ struct BrowserView: View {
     @State private var errorToast: String?
     @State private var showDialogueSheet: Bool = false
     @State private var showAdBlockSheet: Bool = false
-    @State private var showExtractedSheet: Bool = false
-    @State private var isFloatingPillCollapsed: Bool = false
-    @State private var fetchedReaderImages: [String: UIImage] = [:]
-    @State private var cleanReaderAutoImmersive: Bool = false
-    @State private var cleanScrollAccum: CGFloat = 0
 
     private var hasLoadedPage: Bool {
         !webController.currentUrl.isEmpty && !showStartPage
     }
 
     private var barsHidden: Bool {
-        guard hasLoadedPage else { return false }
-        return settings.lockReaderBarsHidden || webController.isAutoImmersive || cleanReaderAutoImmersive
+        hasLoadedPage && settings.lockReaderBarsHidden
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color(red: 0.05, green: 0.06, blue: 0.09).ignoresSafeArea()
 
-            // Main content surface (fills 100% height when bars are hidden)
+            // Main content surface (fills 100% height when header is hidden)
             VStack(spacing: 0) {
                 if !barsHidden {
                     topHeaderBars
@@ -51,14 +44,9 @@ struct BrowserView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // Fullscreen floating pill when bars are locked/hidden
-            if barsHidden && activeOverlay == nil && !fullChapter.phase.isBusy {
-                fullscreenFloatingControls
-            }
-
-            // Standard floating translate FAB when headers are visible
-            if hasLoadedPage && !barsHidden && activeOverlay == nil && !fullChapter.phase.isBusy {
-                standardFloatingActionButtons
+            // Fixed bottom Liquid Glass toolbar (long nav/controls capsule + detached Dịch pill)
+            if hasLoadedPage && activeOverlay == nil && !fullChapter.phase.isBusy {
+                readerFloatingToolbar
             }
 
             // Live error toast
@@ -72,7 +60,11 @@ struct BrowserView: View {
             }
         }
         .onAppear {
-            isBrowserImmersive = barsHidden
+            if !webController.currentUrl.isEmpty {
+                showStartPage = false
+                urlInput = webController.currentUrl
+            }
+            isBrowserImmersive = hasLoadedPage
         }
         .onChange(of: webController.currentUrl) { _, newUrl in
             if !newUrl.isEmpty {
@@ -82,11 +74,8 @@ struct BrowserView: View {
                 }
             }
         }
-        .onChange(of: barsHidden) { _, hidden in
-            isBrowserImmersive = hidden
-        }
-        .onChange(of: hasLoadedPage) { _, _ in
-            isBrowserImmersive = barsHidden
+        .onChange(of: hasLoadedPage) { _, loaded in
+            isBrowserImmersive = loaded
         }
         .sheet(isPresented: $showAdBlockSheet) {
             AdBlockSheetView(
@@ -94,19 +83,6 @@ struct BrowserView: View {
                 currentDomain: URL(string: webController.currentUrl)?.host ?? "trang web",
                 blockedCount: webController.blockedCount,
                 onConfigChanged: { webController.syncConfigFromStore() }
-            )
-        }
-        .sheet(isPresented: $showExtractedSheet) {
-            ExtractedImagesSheetView(
-                images: webController.extractedImages,
-                onOpenCleanReader: {
-                    viewMode = .extractedCenterOnly
-                    activeOverlay = nil
-                    prefetchExtractedImages()
-                },
-                onRescan: {
-                    webController.rescanImages()
-                }
             )
         }
         .sheet(isPresented: $showDialogueSheet) {
@@ -132,13 +108,11 @@ struct BrowserView: View {
         ZStack {
             // Keep WKWebView stably mounted at all times to avoid UIKit gesture/reparenting races
             MangaWebViewRepresentable(controller: webController)
-                .opacity(hasLoadedPage && viewMode == .webPage ? 1 : 0)
-                .allowsHitTesting(hasLoadedPage && viewMode == .webPage)
+                .opacity(hasLoadedPage ? 1 : 0)
+                .allowsHitTesting(hasLoadedPage)
 
             if !hasLoadedPage {
                 startPageView
-            } else if viewMode == .extractedCenterOnly {
-                cleanExtractedReaderView
             }
 
             if let scanPreview, isTranslatingViewport {
@@ -170,6 +144,7 @@ struct BrowserView: View {
                             .adaptiveGlass(in: RoundedRectangle(cornerRadius: 12), interactive: true)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(showStartPage ? "Quay lại trang web" : "Trang chủ trình duyệt")
 
                     // URL Bar + AdBlock Shield
                     HStack(spacing: 6) {
@@ -236,23 +211,6 @@ struct BrowserView: View {
                     .frame(height: 36)
                     .adaptiveGlassCapsule(interactive: false)
 
-                    if hasLoadedPage {
-                        Button {
-                            withAnimation(.easeOut(duration: 0.22)) {
-                                settings.lockReaderBarsHidden.toggle()
-                                activeOverlay = nil
-                            }
-                        } label: {
-                            Image(systemName: settings.lockReaderBarsHidden ? "eye" : "eye.slash")
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(settings.lockReaderBarsHidden ? Color.indigo : Color.primary)
-                                .frame(width: 36, height: 36)
-                                .adaptiveGlass(in: RoundedRectangle(cornerRadius: 12), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Luôn ẩn 2 thanh header và thanh dưới để đọc truyện")
-                    }
-
                     Button {
                         onOpenSettings()
                     } label: {
@@ -266,128 +224,16 @@ struct BrowserView: View {
             }
             .padding(.horizontal, 12)
 
-            if hasLoadedPage {
-                // Header 2: Nav back/forward + View Mode + Dịch Full + Extracted badge
-                AdaptiveGlassContainer(spacing: 6) {
-                    HStack(spacing: 6) {
-                        Button {
-                            activeOverlay = nil
-                            webController.goBack()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(webController.canGoBack ? .primary : .quaternary)
-                                .frame(width: 30, height: 28)
-                                .adaptiveGlassCapsule(interactive: webController.canGoBack)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!webController.canGoBack)
-
-                        Button {
-                            activeOverlay = nil
-                            webController.goForward()
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(webController.canGoForward ? .primary : .quaternary)
-                                .frame(width: 30, height: 28)
-                                .adaptiveGlassCapsule(interactive: webController.canGoForward)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!webController.canGoForward)
-
-                        modePill(
-                            title: "Trang web",
-                            icon: "globe",
-                            selected: viewMode == .webPage
-                        ) {
-                            viewMode = .webPage
-                            activeOverlay = nil
-                        }
-
-                        modePill(
-                            title: "Ảnh giữa",
-                            icon: "crop",
-                            selected: viewMode == .extractedCenterOnly
-                        ) {
-                            viewMode = .extractedCenterOnly
-                            activeOverlay = nil
-                            webController.rescanImages()
-                            prefetchExtractedImages()
-                        }
-
-                        Spacer(minLength: 4)
-
-                        // Full-chapter scroll & stitch translate menu
-                        Menu {
-                            Button {
-                                startFullChapter(.fromTop)
-                            } label: {
-                                Label("Cuộn từ đầu chương", systemImage: "arrow.up.to.line")
-                            }
-                            Button {
-                                startFullChapter(.fromCurrentPosition)
-                            } label: {
-                                Label("Cuộn từ vị trí hiện tại", systemImage: "arrow.down.circle")
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                Text("Dịch Full")
-                                    .font(.system(size: 11.5, weight: .bold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .adaptiveGlassCapsule(tint: Color.indigo, interactive: true)
-                        }
-
-                        Button {
-                            showExtractedSheet = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "square.stack.3d.up")
-                                    .font(.system(size: 11))
-                                Text("\(webController.extractedImages.count)")
-                                    .font(.system(size: 11.5, weight: .bold))
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .adaptiveGlassCapsule(interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 12)
-
-                if webController.estimatedProgress > 0.01 && webController.estimatedProgress < 0.99 {
-                    ProgressView(value: webController.estimatedProgress)
-                        .tint(Color.indigo)
-                        .scaleEffect(y: 0.5)
-                        .padding(.horizontal, 12)
-                }
+            if hasLoadedPage && webController.estimatedProgress > 0.01 && webController.estimatedProgress < 0.99 {
+                ProgressView(value: webController.estimatedProgress)
+                    .tint(Color.indigo)
+                    .scaleEffect(y: 0.5)
+                    .padding(.horizontal, 12)
             }
         }
         .padding(.top, 6)
         .padding(.bottom, 6)
         .background(.ultraThinMaterial.opacity(0.65))
-    }
-
-    private func modePill(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: selected ? .bold : .medium))
-            }
-            .foregroundStyle(selected ? .white : .secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .adaptiveGlassCapsule(tint: selected ? Color.indigo : nil, interactive: true)
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Start Page
@@ -398,9 +244,74 @@ struct BrowserView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Đọc & Dịch Truyện Tranh")
                         .font(.title2.bold())
-                    Text("Nhận diện manga Nhật bằng Manga-OCR / Apple Vision, xoá thoại AI & dịch tự nhiên.")
+                    Text("Chọn ngôn ngữ truyện và chế độ xử lý nhanh hoặc đẹp ngay bên dưới.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                }
+
+                // Quick Language & Processing Mode Selector before reading
+                AdaptiveGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(OfflineLanguageOption.allCases) { lang in
+                                Button {
+                                    settings.sourceLanguageOption = lang
+                                } label: {
+                                    if settings.sourceLanguageOption == lang {
+                                        Label(lang.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(lang.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "character.book.closed.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.teal)
+                                Text(settings.sourceLanguageOption.label)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .adaptiveGlassCapsule(interactive: true)
+                        }
+
+                        Menu {
+                            ForEach(TranslationQualityMode.allCases) { mode in
+                                Button {
+                                    settings.qualityMode = mode
+                                } label: {
+                                    if settings.qualityMode == mode {
+                                        Label(mode.title, systemImage: "checkmark")
+                                    } else {
+                                        Label(mode.title, systemImage: mode.iconName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: settings.qualityMode.iconName)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(settings.qualityMode.accentColor)
+                                Text(settings.qualityMode.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .adaptiveGlassCapsule(interactive: true)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -492,220 +403,191 @@ struct BrowserView: View {
         }
     }
 
-    // MARK: - Extracted Center Images Vertical Reader
+    // MARK: - Fixed Bottom Liquid Glass Controls
 
-    private var cleanExtractedReaderView: some View {
-        Group {
-            if webController.extractedImages.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.secondary)
-                    Text("Chưa lọc được ảnh truyện ở giữa")
-                        .font(.headline)
-                    Text("Hãy mở đúng trang đọc chương truyện hoặc cuộn xuống trong tab \"Trang web\" rồi bấm Quét lại.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+    private var readerGlassOpacity: Double {
+        isTranslatingViewport ? 1.0 : settings.floatingGlassOpacity
+    }
+
+    private var useClearReaderGlass: Bool {
+        settings.floatingGlassClear
+    }
+
+    private var glassTextShadowOpacity: Double {
+        useClearReaderGlass ? 0.45 : 0.0
+    }
+
+    private var readerFloatingToolbar: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 10) {
+                // Thanh dài bên trái: Back, Forward, Mắt ẩn/hiện header, Ngôn ngữ & Chế độ
+                HStack(spacing: 2) {
                     Button {
-                        webController.rescanImages()
-                        viewMode = .webPage
+                        activeOverlay = nil
+                        webController.goBack()
                     } label: {
-                        Label("Quay lại Trang web", systemImage: "globe")
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .adaptiveGlassCapsule(tint: Color.indigo, interactive: true)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(webController.canGoBack ? .white : .white.opacity(0.32))
+                            .frame(width: 34, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                }
-                .padding(24)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(webController.extractedImages) { item in
-                            if let img = fetchedReaderImages[item.id] {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(maxWidth: .infinity)
-                            } else {
-                                Color.white.opacity(0.04)
-                                    .frame(height: 240)
-                                    .overlay { ProgressView() }
-                                    .task(id: item.id) {
-                                        if let data = try? await webController.fetchImageData(url: item.url),
-                                           let uiImg = UIImage(data: data) {
-                                            fetchedReaderImages[item.id] = uiImg
-                                        }
-                                    }
+                    .disabled(!webController.canGoBack)
+                    .accessibilityLabel("Quay lại")
+
+                    Button {
+                        activeOverlay = nil
+                        webController.goForward()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(webController.canGoForward ? .white : .white.opacity(0.32))
+                            .frame(width: 34, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!webController.canGoForward)
+                    .accessibilityLabel("Tiến tới")
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            settings.lockReaderBarsHidden.toggle()
+                            activeOverlay = nil
+                        }
+                    } label: {
+                        Image(systemName: settings.lockReaderBarsHidden ? "eye.fill" : "eye.slash.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(
+                                settings.lockReaderBarsHidden
+                                    ? Color(red: 0.58, green: 0.64, blue: 1.0)
+                                    : .white
+                            )
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle()
+                                    .fill(settings.lockReaderBarsHidden ? Color.indigo.opacity(0.28) : Color.white.opacity(0.11))
+                            )
+                            .overlay {
+                                Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.6)
                             }
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        settings.lockReaderBarsHidden
+                            ? "Hiện thanh"
+                            : "Luôn ẩn 2 thanh header và thanh dưới để đọc truyện"
+                    )
+
+                    quickTranslationControlsMenu
+                }
+                .shadow(color: .black.opacity(glassTextShadowOpacity), radius: 1.5, y: 0.5)
+                .padding(5)
+                .background {
+                    Color.clear
+                        .adaptiveGlassCapsule(interactive: false, clear: useClearReaderGlass)
+                        .allowsHitTesting(false)
+                }
+
+                Spacer(minLength: 6)
+
+                // Nút ngắn tách riêng bên phải: Chạm để Dịch, Nhấn giữ để Dịch Full chương
+                Menu {
+                    Section("Dịch Full chương") {
+                        Button {
+                            startFullChapter(.fromTop)
+                        } label: {
+                            Label("Cuộn từ đầu chương", systemImage: "arrow.up.to.line")
+                        }
+                        Button {
+                            startFullChapter(.fromCurrentPosition)
+                        } label: {
+                            Label("Cuộn từ vị trí hiện tại", systemImage: "arrow.down.circle")
                         }
                     }
-                    .padding(.bottom, 96)
-                }
-            }
-        }
-    }
-
-    // MARK: - Floating Controls (Standard vs Fullscreen Lock Pill)
-
-    private var standardFloatingActionButtons: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Spacer()
-                AdaptiveGlassContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Menu {
-                            Button {
-                                startFullChapter(.fromTop)
-                            } label: {
-                                Label("Dịch Full (Từ đầu chương)", systemImage: "arrow.up.to.line")
-                            }
-                            Button {
-                                startFullChapter(.fromCurrentPosition)
-                            } label: {
-                                Label("Dịch Full (Từ vị trí này)", systemImage: "arrow.down.circle")
-                            }
-                        } label: {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .adaptiveGlassCapsule(interactive: true)
-                        }
-
-                        Button {
-                            translateViewportNow()
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isTranslatingViewport {
-                                    ProgressView()
-                                        .tint(.white)
-                                        .scaleEffect(0.85)
-                                } else {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 15, weight: .bold))
-                                }
-                                Text(isTranslatingViewport ? "Đang chụp & dịch..." : "Dịch đoạn này")
-                                    .font(.system(size: 14, weight: .bold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
-                            .adaptiveGlassCapsule(tint: Color.indigo, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isTranslatingViewport)
-                    }
-                }
-                .padding(.trailing, 14)
-                .padding(.bottom, 16)
-            }
-        }
-    }
-
-    private var fullscreenFloatingControls: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Spacer()
-                AdaptiveGlassContainer(spacing: 8) {
-                    if isFloatingPillCollapsed {
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                isFloatingPillCollapsed = false
-                            }
-                        } label: {
+                } label: {
+                    HStack(spacing: 6) {
+                        if isTranslatingViewport {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.82)
+                        } else {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .adaptiveGlassCapsule(tint: Color.indigo, interactive: true)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Color(red: 0.58, green: 0.64, blue: 1.0))
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        HStack(spacing: 6) {
-                            Button {
-                                translateViewportNow()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if isTranslatingViewport {
-                                        ProgressView().tint(.white).scaleEffect(0.8)
-                                    } else {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 13.5, weight: .bold))
-                                    }
-                                    Text(isTranslatingViewport ? "Đang dịch" : "Dịch")
-                                        .font(.system(size: 13, weight: .bold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 36)
-                                .adaptiveGlassCapsule(tint: Color.indigo, interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isTranslatingViewport)
+                        Text(isTranslatingViewport ? "Đang dịch" : "Dịch")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(glassTextShadowOpacity), radius: 1.5, y: 0.5)
+                    .padding(.horizontal, 18)
+                    .frame(height: 46)
+                    .adaptiveGlassCapsule(interactive: true, clear: useClearReaderGlass)
+                    .contentShape(Capsule())
+                } primaryAction: {
+                    translateViewportNow()
+                }
+                .disabled(isTranslatingViewport)
+            }
+            .opacity(readerGlassOpacity)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+        }
+    }
 
-                            Menu {
-                                Button {
-                                    startFullChapter(.fromTop)
-                                } label: {
-                                    Label("Cuộn từ đầu chương", systemImage: "arrow.up.to.line")
-                                }
-                                Button {
-                                    startFullChapter(.fromCurrentPosition)
-                                } label: {
-                                    Label("Cuộn từ vị trí hiện tại", systemImage: "arrow.down.circle")
-                                }
-                            } label: {
-                                Text("Full")
-                                    .font(.system(size: 12.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 36)
-                                    .adaptiveGlassCapsule(interactive: true)
-                            }
-
-                            Button {
-                                withAnimation(.easeOut(duration: 0.22)) {
-                                    settings.lockReaderBarsHidden = false
-                                    webController.isAutoImmersive = false
-                                    cleanReaderAutoImmersive = false
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "eye.fill")
-                                        .font(.system(size: 12))
-                                    Text("Hiện thanh")
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .frame(height: 36)
-                                .adaptiveGlassCapsule(interactive: true)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                    isFloatingPillCollapsed = true
-                                }
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 36)
-                            }
-                            .buttonStyle(.plain)
+    private var quickTranslationControlsMenu: some View {
+        Menu {
+            Section("Ngôn ngữ truyện (OCR & Dịch)") {
+                ForEach(OfflineLanguageOption.allCases) { lang in
+                    Button {
+                        settings.sourceLanguageOption = lang
+                    } label: {
+                        if settings.sourceLanguageOption == lang {
+                            Label(lang.label, systemImage: "checkmark")
+                        } else {
+                            Text(lang.label)
                         }
-                        .padding(5)
-                        .adaptiveGlassCapsule(interactive: false)
                     }
                 }
-                .padding(.trailing, 14)
-                .padding(.bottom, 18)
             }
+
+            Section("Chế độ xử lý ảnh") {
+                ForEach(TranslationQualityMode.allCases) { mode in
+                    Button {
+                        settings.qualityMode = mode
+                    } label: {
+                        if settings.qualityMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Label(mode.title, systemImage: mode.iconName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: settings.qualityMode.iconName)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(settings.qualityMode.accentColor)
+                Text(settings.sourceLanguageOption.codeTag)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .shadow(color: .black.opacity(glassTextShadowOpacity), radius: 1.5, y: 0.5)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(Color.white.opacity(0.11), in: Capsule())
+            .overlay {
+                Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.6)
+            }
+            .contentShape(Capsule())
         }
     }
 
@@ -971,17 +853,6 @@ struct BrowserView: View {
             }
         }
     }
-
-    private func prefetchExtractedImages() {
-        for item in webController.extractedImages where fetchedReaderImages[item.id] == nil {
-            Task {
-                if let data = try? await webController.fetchImageData(url: item.url),
-                   let uiImg = UIImage(data: data) {
-                    fetchedReaderImages[item.id] = uiImg
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Animated Amber Box Scan Preview
@@ -1048,4 +919,53 @@ private struct DialoguePairsSheetView: View {
         }
         .presentationDetents([.medium, .large])
     }
+}
+
+#Preview("Trang chủ Trình duyệt") {
+    @Previewable @State var isImmersive = false
+    BrowserView(
+        settings: .shared,
+        webController: MangaWebViewController(),
+        fullChapter: FullChapterTranslator(),
+        isBrowserImmersive: $isImmersive,
+        onOpenBookmarks: {},
+        onOpenSettings: {}
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Đang đọc truyện") {
+    @Previewable @State var isImmersive = true
+    let controller: MangaWebViewController = {
+        let c = MangaWebViewController()
+        c.currentUrl = "https://rawkuma.net/chapter-12/"
+        return c
+    }()
+    BrowserView(
+        settings: .shared,
+        webController: controller,
+        fullChapter: FullChapterTranslator(),
+        isBrowserImmersive: $isImmersive,
+        onOpenBookmarks: {},
+        onOpenSettings: {}
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Đang dịch toàn chương") {
+    @Previewable @State var isImmersive = false
+    let translator: FullChapterTranslator = {
+        let t = FullChapterTranslator()
+        t.phase = .translating(batchDone: 2, batchTotal: 5)
+        return t
+    }()
+    BrowserView(
+        settings: .shared,
+        webController: MangaWebViewController(),
+        fullChapter: translator,
+        isBrowserImmersive: $isImmersive,
+        onOpenBookmarks: {},
+        onOpenSettings: {}
+    )
+    .preferredColorScheme(.dark)
 }
