@@ -1,9 +1,18 @@
-# Miscellaneous
+# Miscellaneous & OS clutter
 *.class
 *.log
 *.pyc
+*.pyo
 *.swp
+*.swo
+*~
+*.tmp
+*.bak
+*.orig
 .DS_Store
+**/.DS_Store
+Thumbs.db
+._*
 .atom/
 .build/
 .buildlog/
@@ -11,38 +20,88 @@
 .svn/
 .swiftpm/
 migrate_working_dir/
+__pycache__/
+.pytest_cache/
+venv/
+.venv/
 
-# IntelliJ related
+# IDE / Editor configs
 *.iml
 *.ipr
 *.iws
 .idea/
+.vscode/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
+# Flutter / Dart / Pub build & caches
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
+.flutter-plugins
 .flutter-plugins-dependencies
+.packages
 .pub-cache/
 .pub/
+.fvm/
 /build/
+build/
 /coverage/
+.widget_preview/
 
-# Symbolication related
+# Symbolication & Obfuscation
 app.*.symbols
-
-# Obfuscation related
 app.*.map.json
 
-# Android Studio will place build artifacts here
+# Android build artifacts
 /android/app/debug
 /android/app/profile
 /android/app/release
 
-# Widget Preview related
-.widget_preview/
+# iOS / Xcode caches & build outputs
+DerivedData/
+**/DerivedData/
+xcuserdata/
+**/xcuserdata/
+*.xcresult
+*.ipa
+*.xcarchive
+*.app/
+*.dSYM
+*.dSYM.zip
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/ephemeral/
+ios/Flutter/App.framework/
+ios/Flutter/Flutter.framework/
+ios/Flutter/Flutter.podspec
+ios/Flutter/Generated.xcconfig
+ios/Flutter/flutter_export_environment.sh
+ios/Runner/GeneratedPluginRegistrant.*
+
+# Secrets, API keys & Apple/Android signing credentials
+.env
+.env.*
+*.env
+*.key
+*.pem
+*.p12
+*.p8
+*.cer
+*.crt
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+ExportOptions*.plist
+ios/**/ExportOptions*.plist
+GoogleService-Info.plist
+google-services.json
+key.properties
+android/key.properties
+*.jks
+*.keystore
+*secret*.json
+*secret*.plist
+*credentials*.json
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
