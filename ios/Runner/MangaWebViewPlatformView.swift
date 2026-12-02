@@ -19,8 +19,11 @@ final class MangaNativeConfig {
     var inpaintModelId: String = "coregraphics-smart"
     var detectorModelId: String = "vision-only"
     var translationStyle: String = "Tự nhiên (Truyện tranh)"
+    var offlineSourceLanguage: String = "auto"
     var translatedFontSize: Double = 14.0
     var translatedFontName: String = "system"
+    var autoFontSizeBySource: Bool = true
+    var comicUppercaseDialogue: Bool = true
     var useAppleVisionOcr: Bool = true
     var verticalMangaText: Bool = true
     var groupSpeechBubbles: Bool = true
@@ -38,10 +41,17 @@ final class MangaNativeConfig {
         if let inp = defaults.string(forKey: "tt_inpaint_model") { inpaintModelId = inp }
         if let det = defaults.string(forKey: "tt_detector_model") { detectorModelId = det }
         if let s = defaults.string(forKey: "tt_style") { translationStyle = s }
+        if let osl = defaults.string(forKey: "tt_offline_src_lang") { offlineSourceLanguage = osl }
         if defaults.object(forKey: "tt_font_size") != nil {
             translatedFontSize = defaults.double(forKey: "tt_font_size")
         }
         if let fn = defaults.string(forKey: "tt_font_name") { translatedFontName = fn }
+        if defaults.object(forKey: "tt_auto_font_size") != nil {
+            autoFontSizeBySource = defaults.bool(forKey: "tt_auto_font_size")
+        }
+        if defaults.object(forKey: "tt_comic_uppercase") != nil {
+            comicUppercaseDialogue = defaults.bool(forKey: "tt_comic_uppercase")
+        }
         if defaults.object(forKey: "tt_vision_ocr") != nil {
             useAppleVisionOcr = defaults.bool(forKey: "tt_vision_ocr")
         }
@@ -92,6 +102,10 @@ final class MangaNativeConfig {
             translationStyle = s
             defaults.set(s, forKey: "tt_style")
         }
+        if let osl = dict["offlineSourceLanguage"] as? String {
+            offlineSourceLanguage = osl
+            defaults.set(osl, forKey: "tt_offline_src_lang")
+        }
         if let f = dict["translatedFontSize"] as? Double {
             translatedFontSize = f
             defaults.set(f, forKey: "tt_font_size")
@@ -99,6 +113,14 @@ final class MangaNativeConfig {
         if let fn = dict["translatedFontName"] as? String {
             translatedFontName = fn
             defaults.set(fn, forKey: "tt_font_name")
+        }
+        if let v = dict["autoFontSizeBySource"] as? Bool {
+            autoFontSizeBySource = v
+            defaults.set(v, forKey: "tt_auto_font_size")
+        }
+        if let v = dict["comicUppercaseDialogue"] as? Bool {
+            comicUppercaseDialogue = v
+            defaults.set(v, forKey: "tt_comic_uppercase")
         }
         if let v = dict["useAppleVisionOcr"] as? Bool {
             useAppleVisionOcr = v
@@ -152,8 +174,11 @@ final class MangaNativeConfig {
             "inpaintModelId": inpaintModelId,
             "detectorModelId": detectorModelId,
             "translationStyle": translationStyle,
+            "offlineSourceLanguage": offlineSourceLanguage,
             "translatedFontSize": translatedFontSize,
             "translatedFontName": translatedFontName,
+            "autoFontSizeBySource": autoFontSizeBySource,
+            "comicUppercaseDialogue": comicUppercaseDialogue,
             "useAppleVisionOcr": useAppleVisionOcr,
             "verticalMangaText": verticalMangaText,
             "groupSpeechBubbles": groupSpeechBubbles,
@@ -234,6 +259,29 @@ final class MangaNativeChannelHandler {
                     }
                 }
 
+            case "checkOfflineLanguageStatus":
+                let args = call.arguments as? [String: Any]
+                let sourceCode = (args?["sourceLanguage"] as? String) ?? "ja"
+                AppleTranslationService.shared.checkLanguageStatus(sourceCode: sourceCode) { status, message in
+                    DispatchQueue.main.async {
+                        result(["status": status, "message": message])
+                    }
+                }
+
+            case "prepareOfflineLanguage":
+                let args = call.arguments as? [String: Any]
+                let sourceCode = (args?["sourceLanguage"] as? String) ?? "ja"
+                AppleTranslationService.shared.prepareLanguageDownload(sourceCode: sourceCode) { res in
+                    DispatchQueue.main.async {
+                        switch res {
+                        case .success(let msg):
+                            result(["ok": true, "message": msg])
+                        case .failure(let err):
+                            result(["ok": false, "message": err.localizedDescription])
+                        }
+                    }
+                }
+
             case "translateSnapshotBytes":
                 guard let args = call.arguments as? [String: Any],
                       let rawData = (args["bytes"] as? FlutterStandardTypedData)?.data,
@@ -246,7 +294,8 @@ final class MangaNativeChannelHandler {
                     result(FlutterError(code: "OCR_DISABLED", message: "Apple Vision OCR đang tắt trong Cài đặt.", details: nil))
                     return
                 }
-                guard !cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if cfg.selectedModelId != "apple-translation",
+                   cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.", details: nil))
                     return
                 }
@@ -257,8 +306,11 @@ final class MangaNativeChannelHandler {
                     detectorModelId: cfg.detectorModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
+                    offlineSourceLanguage: cfg.offlineSourceLanguage,
                     fontSizeScale: cfg.translatedFontSize,
                     fontName: cfg.translatedFontName,
+                    autoFontSizeBySource: cfg.autoFontSizeBySource,
+                    comicUppercaseDialogue: cfg.comicUppercaseDialogue,
                     verticalMangaText: cfg.verticalMangaText,
                     groupSpeechBubbles: cfg.groupSpeechBubbles
                 ) { res in
@@ -538,7 +590,8 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
             result(FlutterError(code: "OCR_DISABLED", message: "Apple Vision OCR đang tắt trong Cài đặt.", details: nil))
             return
         }
-        guard !cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        if cfg.selectedModelId != "apple-translation",
+           cfg.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             result(FlutterError(code: "MISSING_API_KEY", message: "Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.", details: nil))
             return
         }
@@ -594,8 +647,11 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
                     detectorModelId: cfg.detectorModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
+                    offlineSourceLanguage: cfg.offlineSourceLanguage,
                     fontSizeScale: cfg.translatedFontSize,
                     fontName: cfg.translatedFontName,
+                    autoFontSizeBySource: cfg.autoFontSizeBySource,
+                    comicUppercaseDialogue: cfg.comicUppercaseDialogue,
                     verticalMangaText: cfg.verticalMangaText,
                     groupSpeechBubbles: cfg.groupSpeechBubbles
                 ) { transRes in

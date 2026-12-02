@@ -44,10 +44,28 @@ class RunnerTests: XCTestCase {
             NSAttributedString(
                 string: "CRASH",
                 attributes: [
-                    .font: UIFont.boldSystemFont(ofSize: 38),
+                    .font: UIFont.boldSystemFont(ofSize: 42),
                     .foregroundColor: UIColor.white,
                 ]
-            ).draw(in: CGRect(x: 90, y: 980, width: 220, height: 55))
+            ).draw(in: CGRect(x: 80, y: 960, width: 240, height: 65))
+
+            // Bottom-right small whisper speech bubble
+            let smallBubbleRect = CGRect(x: 430, y: 940, width: 210, height: 100)
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: smallBubbleRect).fill()
+            UIColor.black.setStroke()
+            let smallStroke = UIBezierPath(ovalIn: smallBubbleRect)
+            smallStroke.lineWidth = 3
+            smallStroke.stroke()
+
+            NSAttributedString(
+                string: "quiet...",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 14, weight: .semibold),
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: bubbleStyle,
+                ]
+            ).draw(in: CGRect(x: 465, y: 976, width: 140, height: 30))
         }
     }
 
@@ -166,9 +184,12 @@ class RunnerTests: XCTestCase {
             groupSpeechBubbles: true
         )
         let tVisionDetect = CFAbsoluteTimeGetCurrent() - tVisionStart
-        XCTAssertGreaterThanOrEqual(visionPipe.clusters.count, 2, "Vision-only should detect bubble and SFX clusters")
-        let visionTranslations = Dictionary(uniqueKeysWithValues: visionPipe.clusters.map {
-            ($0.id, $0.text.uppercased().contains("CRASH") ? "RẦM" : "KHÔNG THỂ NÀO ĐÂU ĐƯỢC NHỈ")
+        XCTAssertGreaterThanOrEqual(visionPipe.clusters.count, 3, "Vision-only should detect large SFX, normal bubble, and whisper bubble")
+        let visionTranslations = Dictionary(uniqueKeysWithValues: visionPipe.clusters.map { c -> (Int, String) in
+            let up = c.text.uppercased()
+            if up.contains("CRASH") { return (c.id, "rầm") }
+            if up.contains("QUIET") { return (c.id, "suỵt...") }
+            return (c.id, "Không thể nào đâu được nhỉ")
         })
         let tVisionInpaintStart = CFAbsoluteTimeGetCurrent()
         let visionRendered = try XCTUnwrap(inpainter.eraseAndOverlayText(
@@ -177,12 +198,15 @@ class RunnerTests: XCTestCase {
             translations: visionTranslations,
             inpaintModelId: "coregraphics-smart",
             strokeMask: nil,
-            preferredPtSize: 15,
-            fontName: "system"
+            preferredPtSize: 14,
+            fontName: "system",
+            autoFontSizeBySource: true,
+            comicUppercaseDialogue: true
         ))
         let tVisionInpaint = CFAbsoluteTimeGetCurrent() - tVisionInpaintStart
         print(String(format: "PERF[vision-only + cg] detect=%.3fs render=%.3fs", tVisionDetect, tVisionInpaint))
         let bubbleArea = CGRect(x: 410, y: 120, width: 310, height: 190)
+        let smallBubbleArea = CGRect(x: 430, y: 940, width: 210, height: 100)
         if let vCg = visionRendered.cgImage {
             let vReadback = try inpainter.detectTextClusters(
                 cgImage: vCg,
@@ -196,6 +220,16 @@ class RunnerTests: XCTestCase {
             XCTAssertNotNil(vBubble, "Vision-only Vietnamese text should render legibly; got: \(vReadback.clusters.map(\.text))")
             if let vb = vBubble {
                 XCTAssertTrue(bubbleArea.contains(vb.box), "Vision-only box \(vb.box) must stay inside speech bubble \(bubbleArea)")
+            }
+            let sfxRead = vReadback.clusters.first { $0.text.uppercased().contains("RẦM") || $0.text.uppercased().contains("RAM") }
+            let quietRead = vReadback.clusters.first { $0.text.uppercased().contains("SUỴT") || $0.text.uppercased().contains("SUYT") }
+            XCTAssertNotNil(sfxRead, "Lowercase input should render uppercase SFX RẦM; got: \(vReadback.clusters.map(\.text))")
+            XCTAssertNotNil(quietRead, "Small whisper bubble should stay legible; got: \(vReadback.clusters.map(\.text))")
+            if let qr = quietRead {
+                XCTAssertTrue(smallBubbleArea.contains(qr.box), "Small whisper box \(qr.box) must stay inside \(smallBubbleArea)")
+            }
+            if let sr = sfxRead, let qr = quietRead {
+                XCTAssertGreaterThan(sr.box.height, qr.box.height * 1.4, "Source-matched font sizing should render SFX (\(sr.box.height)) much larger than whisper (\(qr.box.height))")
             }
         }
 
@@ -215,7 +249,14 @@ class RunnerTests: XCTestCase {
         )
         var mockViMap: [Int: String] = [:]
         for c in bubblePipe.clusters {
-            mockViMap[c.id] = c.text.uppercased().contains("CRASH") ? "RẦM" : "ĐỪNG ĐI MÀ"
+            let up = c.text.uppercased()
+            if up.contains("CRASH") {
+                mockViMap[c.id] = "rầm"
+            } else if up.contains("QUIET") {
+                mockViMap[c.id] = "suỵt..."
+            } else {
+                mockViMap[c.id] = "đừng đi mà"
+            }
         }
         let tAotStart = CFAbsoluteTimeGetCurrent()
         let aotRendered = inpainter.eraseAndOverlayText(
@@ -261,8 +302,11 @@ class RunnerTests: XCTestCase {
         XCTAssertEqual(strokeMask.count, cgImage.width * cgImage.height)
         XCTAssertGreaterThan(strokeMask.filter { $0 > 0 }.count, 100, "CTD CoreML should output active stroke mask pixels")
 
-        let ctdTranslations = Dictionary(uniqueKeysWithValues: ctdPipe.clusters.map {
-            ($0.id, $0.text.uppercased().contains("CRASH") ? "RẦM" : "KHÔNG THỂ NÀO ĐÂU ĐƯỢC NHỈ")
+        let ctdTranslations = Dictionary(uniqueKeysWithValues: ctdPipe.clusters.map { c -> (Int, String) in
+            let up = c.text.uppercased()
+            if up.contains("CRASH") { return (c.id, "RẦM") }
+            if up.contains("QUIET") { return (c.id, "suỵt...") }
+            return (c.id, "Không thể nào đâu được nhỉ")
         })
         for inpId in ["migan-coreml", "aot-onnx", "coregraphics-smart"] {
             let tInpStart = CFAbsoluteTimeGetCurrent()
@@ -273,7 +317,9 @@ class RunnerTests: XCTestCase {
                 inpaintModelId: inpId,
                 strokeMask: strokeMask,
                 preferredPtSize: 14,
-                fontName: "system"
+                fontName: "AvenirNextCondensed-DemiBold",
+                autoFontSizeBySource: true,
+                comicUppercaseDialogue: true
             ))
             let tInp = CFAbsoluteTimeGetCurrent() - tInpStart
             print(String(format: "PERF[ctd + %@] render=%.3fs", inpId, tInp))

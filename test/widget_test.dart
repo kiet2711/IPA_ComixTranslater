@@ -58,6 +58,8 @@ void main() {
           .first,
     );
     expect(find.text('Font chữ'), findsOneWidget);
+    expect(find.text('Tự cân cỡ theo chữ gốc'), findsOneWidget);
+    expect(find.text('Viết HOA thoại truyện tranh'), findsOneWidget);
     expect(find.text('Giấy phép mã nguồn mở'), findsOneWidget);
 
     // Open Licenses bottom sheet and verify open-source credits

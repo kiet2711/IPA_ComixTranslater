@@ -27,6 +27,7 @@
 		AB1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000061CF9000F007C117D /* MIGANCoreMLInpainter.swift */; };
 		AB1000071CF9000F007C117D /* MIGAN.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = AA1000071CF9000F007C117D /* MIGAN.mlpackage */; };
 		AB1000261CF9000F007C117D /* OnnxMangaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000261CF9000F007C117D /* OnnxMangaModels.swift */; };
+		AB1000271CF9000F007C117D /* AppleTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000271CF9000F007C117D /* AppleTranslationService.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -86,6 +87,7 @@
 		AA1000241CF9000F007C117D /* easylist_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = easylist_ios.json; sourceTree = "<group>"; };
 		AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = easylist_cosmetic_ios.json; sourceTree = "<group>"; };
 		AA1000261CF9000F007C117D /* OnnxMangaModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnnxMangaModels.swift; sourceTree = "<group>"; };
+		AA1000271CF9000F007C117D /* AppleTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTranslationService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -165,6 +167,7 @@
 				AA1000241CF9000F007C117D /* easylist_ios.json */,
 				AA1000251CF9000F007C117D /* easylist_cosmetic_ios.json */,
 				AA1000261CF9000F007C117D /* OnnxMangaModels.swift */,
+				AA1000271CF9000F007C117D /* AppleTranslationService.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -340,6 +343,7 @@
 				AB1000211CF9000F007C117D /* AOTInpainter.mlpackage in Sources */,
 				AB1000221CF9000F007C117D /* ComicTextSeg.mlpackage in Sources */,
 				AB1000261CF9000F007C117D /* OnnxMangaModels.swift in Sources */,
+				AB1000271CF9000F007C117D /* AppleTranslationService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -34,6 +34,14 @@ enum TranslationModel {
     isImplemented: true,
     badge: 'Mạnh',
   ),
+  appleTranslationOffline(
+    id: 'apple-translation',
+    name: 'Apple Translation (Offline)',
+    provider: 'Apple iOS 18+ On-Device',
+    description: 'Dịch trực tiếp trên iPhone không cần Internet hay API Key.',
+    isImplemented: true,
+    badge: 'Offline',
+  ),
   grokApi(
     id: 'grok-api',
     name: 'Grok API',
@@ -58,6 +66,8 @@ enum TranslationModel {
   final String description;
   final bool isImplemented;
   final String badge;
+
+  bool get requiresApiKey => this != TranslationModel.appleTranslationOffline;
 }
 
 enum DetectorStrategy {
@@ -226,9 +236,12 @@ class AppSettingsState extends ChangeNotifier {
     ),
   ];
 
-  // Typesetting & Gemini settings
+  // Typesetting & Gemini / Offline Translation settings
   double translatedFontSize = 14.0;
   String translatedFontName = 'system';
+  bool autoFontSizeBySource = true;
+  bool comicUppercaseDialogue = true;
+  String offlineSourceLanguage = 'auto';
   String translationStyle = 'Tự nhiên (Truyện tranh)';
   String geminiApiKey = '';
 
@@ -263,10 +276,16 @@ class AppSettingsState extends ChangeNotifier {
         }
       }
       translationStyle = (map['translationStyle'] as String?) ?? translationStyle;
+      offlineSourceLanguage =
+          (map['offlineSourceLanguage'] as String?) ?? offlineSourceLanguage;
       translatedFontSize =
           (map['translatedFontSize'] as num?)?.toDouble() ?? translatedFontSize;
       translatedFontName =
           (map['translatedFontName'] as String?) ?? translatedFontName;
+      autoFontSizeBySource =
+          (map['autoFontSizeBySource'] as bool?) ?? autoFontSizeBySource;
+      comicUppercaseDialogue =
+          (map['comicUppercaseDialogue'] as bool?) ?? comicUppercaseDialogue;
       useAppleVisionOcr = (map['useAppleVisionOcr'] as bool?) ?? useAppleVisionOcr;
       verticalMangaText = (map['verticalMangaText'] as bool?) ?? verticalMangaText;
       groupSpeechBubbles =
@@ -302,8 +321,11 @@ class AppSettingsState extends ChangeNotifier {
       'inpaintModelId': inpaintStrategy.id,
       'detectorModelId': detectorStrategy.id,
       'translationStyle': translationStyle,
+      'offlineSourceLanguage': offlineSourceLanguage,
       'translatedFontSize': translatedFontSize,
       'translatedFontName': translatedFontName,
+      'autoFontSizeBySource': autoFontSizeBySource,
+      'comicUppercaseDialogue': comicUppercaseDialogue,
       'useAppleVisionOcr': useAppleVisionOcr,
       'verticalMangaText': verticalMangaText,
       'groupSpeechBubbles': groupSpeechBubbles,
@@ -404,8 +426,23 @@ class AppSettingsState extends ChangeNotifier {
     _persist();
   }
 
+  void setAutoFontSizeBySource(bool value) {
+    autoFontSizeBySource = value;
+    _persist();
+  }
+
+  void setComicUppercaseDialogue(bool value) {
+    comicUppercaseDialogue = value;
+    _persist();
+  }
+
   void setTranslationStyle(String value) {
     translationStyle = value;
+    _persist();
+  }
+
+  void setOfflineSourceLanguage(String value) {
+    offlineSourceLanguage = value;
     _persist();
   }
 

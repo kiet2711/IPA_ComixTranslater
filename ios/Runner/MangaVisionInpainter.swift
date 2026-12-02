@@ -8,6 +8,7 @@ struct TextCluster {
     var text: String
     var isVertical: Bool
     var bubbleBox: CGRect? = nil
+    var lineBoxes: [CGRect] = []
 }
 
 struct TranslatedBubblePair {
@@ -109,7 +110,8 @@ final class MangaVisionInpainter {
     }
 
     /// Runs iOS 18+ Apple Vision OCR on an in-memory UIImage (e.g. WKWebView viewport snapshot),
-    /// sends ONLY the recognized text strings to Gemini, erases original text, and overlays Vietnamese text.
+    /// sends ONLY the recognized text strings to Gemini or on-device Apple Translation,
+    /// erases original text, and overlays Vietnamese text.
     func translateSnapshotUIImage(
         _ uiImage: UIImage,
         modelId: String,
@@ -117,8 +119,11 @@ final class MangaVisionInpainter {
         detectorModelId: String = "vision-only",
         apiKey: String,
         translationStyle: String,
+        offlineSourceLanguage: String = "auto",
         fontSizeScale: Double,
         fontName: String,
+        autoFontSizeBySource: Bool = true,
+        comicUppercaseDialogue: Bool = true,
         verticalMangaText: Bool,
         groupSpeechBubbles: Bool,
         completion: @escaping (Result<(Data, Int, [TranslatedBubblePair]), Error>) -> Void
@@ -145,13 +150,7 @@ final class MangaVisionInpainter {
 
                 let inputs = clusters.map { OcrClusterInput(id: $0.id, text: $0.text) }
 
-                // Send ONLY text strings to Gemini (never send the image!)
-                GeminiTranslateService.shared.translateClusters(
-                    clusters: inputs,
-                    modelId: modelId,
-                    apiKey: apiKey,
-                    translationStyle: translationStyle
-                ) { result in
+                let handleTranslationResult: (Result<[Int: String], Error>) -> Void = { result in
                     switch result {
                     case .failure(let error):
                         completion(.failure(error))
@@ -170,7 +169,9 @@ final class MangaVisionInpainter {
                                 inpaintModelId: inpaintModelId,
                                 strokeMask: detected.strokeMask,
                                 preferredPtSize: fontSizeScale,
-                                fontName: fontName
+                                fontName: fontName,
+                                autoFontSizeBySource: autoFontSizeBySource,
+                                comicUppercaseDialogue: comicUppercaseDialogue
                             ), let outData = rendered.jpegData(compressionQuality: 0.92) else {
                                 completion(.failure(MangaPipelineError.invalidImageData))
                                 return
@@ -178,6 +179,23 @@ final class MangaVisionInpainter {
                             completion(.success((outData, clusters.count, pairs)))
                         }
                     }
+                }
+
+                if modelId == "apple-translation" {
+                    AppleTranslationService.shared.translateClusters(
+                        clusters: inputs,
+                        sourceLanguageCode: offlineSourceLanguage,
+                        completion: handleTranslationResult
+                    )
+                } else {
+                    // Send ONLY text strings to Gemini (never send the image!)
+                    GeminiTranslateService.shared.translateClusters(
+                        clusters: inputs,
+                        modelId: modelId,
+                        apiKey: apiKey,
+                        translationStyle: translationStyle,
+                        completion: handleTranslationResult
+                    )
                 }
             } catch {
                 completion(.failure(error))
@@ -264,7 +282,8 @@ final class MangaVisionInpainter {
                     id: idx,
                     box: item.rect,
                     text: item.text,
-                    isVertical: item.rect.height > item.rect.width * 1.25
+                    isVertical: item.rect.height > item.rect.width * 1.25,
+                    lineBoxes: [item.rect]
                 )
             }
             return (clusters, detResult?.strokeMask)
@@ -433,7 +452,8 @@ final class MangaVisionInpainter {
                 box: grp.box,
                 text: info.joined,
                 isVertical: info.avgVertical,
-                bubbleBox: grp.bubbleBox
+                bubbleBox: grp.bubbleBox,
+                lineBoxes: grp.members.map(\.rect)
             )
         }
 
@@ -447,7 +467,9 @@ final class MangaVisionInpainter {
         inpaintModelId: String,
         strokeMask: [UInt8]?,
         preferredPtSize: Double,
-        fontName: String
+        fontName: String,
+        autoFontSizeBySource: Bool = true,
+        comicUppercaseDialogue: Bool = true
     ) -> UIImage? {
         let width = cgImage.width
         let height = cgImage.height
@@ -561,7 +583,6 @@ final class MangaVisionInpainter {
             UIImage(cgImage: cleanedCgImage).draw(in: CGRect(origin: .zero, size: imgSize))
 
             let resolutionFactor = max(1.0, CGFloat(width) / 390.0)
-            let baseFontSize = CGFloat(preferredPtSize) * resolutionFactor * 0.80
 
             for cluster in clusters {
                 let viText = (translations[cluster.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -575,15 +596,24 @@ final class MangaVisionInpainter {
                     analysis: analysis
                 )
 
+                let targetFontSize = Self.estimateTargetFontSize(
+                    cluster: cluster,
+                    drawRect: drawRect,
+                    preferredPtSize: preferredPtSize,
+                    resolutionFactor: resolutionFactor,
+                    autoFontSizeBySource: autoFontSizeBySource
+                )
+
                 Self.drawFittedVietnameseText(
                     in: rendererCtx.cgContext,
                     text: viText,
                     in: drawRect,
-                    preferredFontSize: baseFontSize,
+                    preferredFontSize: targetFontSize,
                     resolutionFactor: resolutionFactor,
                     fontName: fontName,
                     isUniformBubble: analysis.isUniformBubble,
-                    isLightBackground: analysis.luminance > 0.52
+                    luminance: analysis.luminance,
+                    comicUppercaseDialogue: comicUppercaseDialogue
                 )
             }
         }
@@ -878,8 +908,8 @@ final class MangaVisionInpainter {
         let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
 
         guard analysis.isUniformBubble else {
-            let dx = max(4, min(14, cluster.box.width * 0.08))
-            let dy = max(3, min(10, cluster.box.height * 0.06))
+            let dx = max(4, min(12, cluster.box.width * 0.06))
+            let dy = max(3, min(8, cluster.box.height * 0.05))
             return cluster.box.insetBy(dx: -dx, dy: -dy).intersection(imgBounds)
         }
 
@@ -901,9 +931,9 @@ final class MangaVisionInpainter {
             rawInterior = scanned
         }
 
-        // Elliptical safe interior padding (~13% per side) avoids curved bubble border intersections
-        let hPad = max(5, rawInterior.width * 0.13)
-        let vPad = max(4, rawInterior.height * 0.13)
+        // Elliptical safe interior padding (15% per side) avoids curved bubble border intersections
+        let hPad = max(5, rawInterior.width * 0.15)
+        let vPad = max(4, rawInterior.height * 0.15)
         var safeRect = rawInterior.insetBy(dx: hPad, dy: vPad)
 
         let minW = min(rawInterior.width - 4, max(28, cluster.box.width * 0.90))
@@ -1023,6 +1053,46 @@ final class MangaVisionInpainter {
         return UIFont.systemFont(ofSize: size, weight: .bold)
     }
 
+    /// Estimates per-bubble target font size from detected source text line thickness, source script, and user scale.
+    private static func estimateTargetFontSize(
+        cluster: TextCluster,
+        drawRect: CGRect,
+        preferredPtSize: Double,
+        resolutionFactor: CGFloat,
+        autoFontSizeBySource: Bool
+    ) -> CGFloat {
+        let userBase = CGFloat(preferredPtSize) * resolutionFactor * 0.80
+        guard autoFontSizeBySource else {
+            return userBase
+        }
+
+        let lines = cluster.lineBoxes.isEmpty ? [cluster.box] : cluster.lineBoxes
+        let lineMetrics = lines.compactMap { rect -> CGFloat? in
+            let w = rect.width
+            let h = rect.height
+            guard w >= 4, h >= 4 else { return nil }
+            let isVerticalCol = cluster.isVertical || (h > w * 1.65)
+            return isVerticalCol ? w : h
+        }
+        guard !lineMetrics.isEmpty else { return userBase }
+
+        let avgLineMetric = lineMetrics.reduce(0, +) / CGFloat(lineMetrics.count)
+        let hasCJK = cluster.text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x3040...0x30FF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x4E00...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+        }
+        let scriptFactor: CGFloat = hasCJK ? 1.15 : 1.0
+        let userScale = max(0.75, min(1.45, CGFloat(preferredPtSize) / 14.0))
+        let rawTarget = avgLineMetric * 0.80 * scriptFactor * userScale
+
+        let minAllowed = max(7.0, 5.0 * resolutionFactor)
+        let boxCeiling = max(minAllowed, min(drawRect.height * 0.85, drawRect.width * 0.78))
+        return max(minAllowed, min(boxCeiling, rawTarget))
+    }
+
     private static func drawFittedVietnameseText(
         in cgContext: CGContext,
         text: String,
@@ -1031,9 +1101,14 @@ final class MangaVisionInpainter {
         resolutionFactor: CGFloat,
         fontName: String,
         isUniformBubble: Bool,
-        isLightBackground: Bool
+        luminance: CGFloat,
+        comicUppercaseDialogue: Bool
     ) {
         guard rect.width > 12, rect.height > 12 else { return }
+
+        let renderText = comicUppercaseDialogue
+            ? text.uppercased(with: Locale(identifier: "vi_VN"))
+            : text
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
@@ -1042,19 +1117,32 @@ final class MangaVisionInpainter {
 
         let fillColor: UIColor
         let outlineColor: UIColor?
+        let outlineWidth: CGFloat
         if isUniformBubble {
-            fillColor = isLightBackground
-                ? UIColor(red: 0.08, green: 0.08, blue: 0.11, alpha: 1.0)
-                : UIColor.white
-            outlineColor = isLightBackground ? nil : UIColor.black
+            if luminance > 0.52 {
+                fillColor = UIColor(red: 0.08, green: 0.08, blue: 0.11, alpha: 1.0)
+                outlineColor = UIColor.white.withAlphaComponent(0.88)
+                outlineWidth = 2.4
+            } else {
+                fillColor = UIColor.white
+                outlineColor = UIColor.black
+                outlineWidth = 5.5
+            }
         } else {
-            fillColor = UIColor.white
-            outlineColor = UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 0.96)
+            if luminance > 0.62 {
+                fillColor = UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 1.0)
+                outlineColor = UIColor.white.withAlphaComponent(0.95)
+                outlineWidth = 6.0
+            } else {
+                fillColor = UIColor.white
+                outlineColor = UIColor(red: 0.04, green: 0.06, blue: 0.11, alpha: 0.96)
+                outlineWidth = 6.5
+            }
         }
 
-        let words = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        let minFontSize = max(8.5, 6.0 * resolutionFactor)
-        let maxFontSize = max(minFontSize, min(preferredFontSize, min(rect.height * 0.70, rect.width * 0.50)))
+        let words = renderText.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        let minFontSize = max(7.0, 5.0 * resolutionFactor)
+        let maxFontSize = max(minFontSize, min(preferredFontSize, min(rect.height * 0.85, rect.width * 0.78)))
         let maxAllowedW = rect.width * 0.96
         let maxAllowedH = rect.height * 0.92
 
@@ -1064,7 +1152,7 @@ final class MangaVisionInpainter {
                 (w as NSString).size(withAttributes: [.font: font]).width <= maxAllowedW
             }
             let attr = NSAttributedString(
-                string: text,
+                string: renderText,
                 attributes: [
                     .font: font,
                     .paragraphStyle: paragraph,
@@ -1109,22 +1197,24 @@ final class MangaVisionInpainter {
 
         cgContext.saveGState()
         cgContext.clip(to: rect.insetBy(dx: -2, dy: -2))
+        cgContext.setLineJoin(.round)
+        cgContext.setLineCap(.round)
 
         if let outlineColor = outlineColor {
             let strokeAttr = NSAttributedString(
-                string: text,
+                string: renderText,
                 attributes: [
                     .font: chosenFont,
                     .paragraphStyle: paragraph,
                     .strokeColor: outlineColor,
-                    .strokeWidth: 4.5,
+                    .strokeWidth: outlineWidth,
                 ]
             )
             strokeAttr.draw(with: targetRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
 
         let fillAttr = NSAttributedString(
-            string: text,
+            string: renderText,
             attributes: [
                 .font: chosenFont,
                 .paragraphStyle: paragraph,

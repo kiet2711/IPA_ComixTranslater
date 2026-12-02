@@ -28,9 +28,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const List<({String label, String value})> _fontPresets = [
     (label: 'Mặc định', value: 'system'),
     (label: 'Chữ tròn', value: 'rounded'),
-    (label: 'Avenir Next', value: 'AvenirNext-Bold'),
+    (label: 'Gọn nét', value: 'AvenirNextCondensed-DemiBold'),
     (label: 'Viết tay', value: 'ChalkboardSE-Bold'),
-    (label: 'Helvetica', value: 'HelveticaNeue-Bold'),
+    (label: 'Truyện tranh', value: 'MarkerFelt-Wide'),
   ];
 
   @override
@@ -429,16 +429,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Cỡ chữ',
-                            style: TextStyle(
+                          Text(
+                            settings.autoFontSizeBySource
+                                ? 'Tỷ lệ cỡ theo ảnh gốc'
+                                : 'Cỡ chữ',
+                            style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                           Text(
-                            '${settings.translatedFontSize.toStringAsFixed(0)} pt',
+                            settings.autoFontSizeBySource
+                                ? '${(settings.translatedFontSize / 14.0 * 100).round()}% · ${settings.translatedFontSize.toStringAsFixed(0)} pt'
+                                : '${settings.translatedFontSize.toStringAsFixed(0)} pt',
                             style: const TextStyle(
                               color: Color(0xFFA5B4FC),
                               fontWeight: FontWeight.w700,
@@ -457,6 +461,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           settings.setTranslatedFontSize(v);
                           widget.onConfigSynced?.call();
                         },
+                      ),
+                      const Divider(color: Colors.white10, height: 14),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Tự cân cỡ theo chữ gốc',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Đo độ dày từng dòng gốc để giữ tỷ lệ chữ to/nhỏ như ảnh',
+                                  style: TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          CupertinoSwitch(
+                            value: settings.autoFontSizeBySource,
+                            activeTrackColor: const Color(0xFF6366F1),
+                            onChanged: (v) {
+                              settings.setAutoFontSizeBySource(v);
+                              widget.onConfigSynced?.call();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Viết HOA thoại truyện tranh',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Hiển thị chữ in hoa đều nét theo chuẩn comic/webtoon',
+                                  style: TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          CupertinoSwitch(
+                            value: settings.comicUppercaseDialogue,
+                            activeTrackColor: const Color(0xFF6366F1),
+                            onChanged: (v) {
+                              settings.setComicUppercaseDialogue(v);
+                              widget.onConfigSynced?.call();
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ),

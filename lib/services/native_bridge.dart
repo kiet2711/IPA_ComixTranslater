@@ -94,6 +94,46 @@ class NativeGlobalBridge {
     }
   }
 
+  static Future<({String status, String message})> checkOfflineLanguageStatus(
+    String sourceLanguage,
+  ) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'checkOfflineLanguageStatus',
+        {'sourceLanguage': sourceLanguage},
+      );
+      return (
+        status: (res?['status'] as String?) ?? 'unsupported',
+        message: (res?['message'] as String?) ?? 'Không kiểm tra được gói ngôn ngữ.',
+      );
+    } on MissingPluginException {
+      return (
+        status: 'unsupported',
+        message: 'Chỉ hỗ trợ kiểm tra trực tiếp trên iOS 18+.',
+      );
+    } catch (e) {
+      return (status: 'unsupported', message: e.toString());
+    }
+  }
+
+  static Future<({bool ok, String message})> prepareOfflineLanguage(
+    String sourceLanguage,
+  ) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'prepareOfflineLanguage',
+        {'sourceLanguage': sourceLanguage},
+      );
+      final ok = res?['ok'] == true;
+      final message = (res?['message'] as String?) ?? (ok ? 'Sẵn sàng.' : 'Lỗi không rõ');
+      return (ok: ok, message: message);
+    } on MissingPluginException {
+      return (ok: false, message: 'Chỉ hỗ trợ tải gói dịch trên iOS 18+.');
+    } catch (e) {
+      return (ok: false, message: e.toString());
+    }
+  }
+
   static List<TranslatedBubbleTextPair> _parsePairs(dynamic raw) {
     if (raw is! List) return const [];
     return raw.map((e) {

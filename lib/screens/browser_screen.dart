@@ -222,7 +222,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Future<void> _translateCurrentViewport() async {
     if (_isTranslatingViewport) return;
 
-    if (widget.settings.geminiApiKey.trim().isEmpty) {
+    if (widget.settings.selectedModel.requiresApiKey &&
+        widget.settings.geminiApiKey.trim().isEmpty) {
       _showTranslateErrorSnackBar(
         'Chưa có Gemini API Key. Hãy nhập key trong tab Cài đặt.',
       );
@@ -1074,6 +1075,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Widget _buildStartPage() {
     final settings = widget.settings;
     final hasKey = settings.geminiApiKey.trim().isNotEmpty;
+    final needsKey = settings.selectedModel.requiresApiKey;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
@@ -1149,18 +1151,25 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     text: '${settings.selectedModel.name} (Text)',
                     color: const Color(0xFFA78BFA),
                   ),
-                  _SpecBadge(
-                    icon: hasKey
-                        ? CupertinoIcons.checkmark_shield_fill
-                        : CupertinoIcons.exclamationmark_triangle_fill,
-                    text: hasKey ? 'Đã có API Key' : 'Chưa nhập API Key',
-                    color: hasKey
-                        ? const Color(0xFF4ADE80)
-                        : const Color(0xFFFBBF24),
-                  ),
+                  if (!needsKey)
+                    const _SpecBadge(
+                      icon: CupertinoIcons.device_phone_portrait,
+                      text: 'Offline • Không cần API Key',
+                      color: Color(0xFF4ADE80),
+                    )
+                  else
+                    _SpecBadge(
+                      icon: hasKey
+                          ? CupertinoIcons.checkmark_shield_fill
+                          : CupertinoIcons.exclamationmark_triangle_fill,
+                      text: hasKey ? 'Đã có API Key' : 'Chưa nhập API Key',
+                      color: hasKey
+                          ? const Color(0xFF4ADE80)
+                          : const Color(0xFFFBBF24),
+                    ),
                 ],
               ),
-              if (!hasKey) ...[
+              if (needsKey && !hasKey) ...[
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
