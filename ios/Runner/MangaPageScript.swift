@@ -99,8 +99,8 @@ enum MangaPageScript {
           if (isInIgnoredZone(img)) continue;
 
           const url = resolveImageUrl(img);
-          if (!url || (!url.startsWith('http') && !url.startsWith('data:image/'))) continue;
-          if (BAD_IMAGE_REGEX.test(url)) continue;
+          if (!url || (!url.startsWith('http') && !url.startsWith('data:image/') && !url.startsWith('blob:'))) continue;
+          if (BAD_IMAGE_REGEX.test(url) && rect.width < vw * 0.55) continue;
 
           const natW = img.naturalWidth || rect.width;
           const natH = img.naturalHeight || rect.height;
@@ -162,8 +162,25 @@ enum MangaPageScript {
         return h;
       }
 
+      function hasComicMediaInside(el, vw) {
+        const media = el.querySelectorAll('img, canvas');
+        for (const m of media) {
+          const mr = m.getBoundingClientRect();
+          if (mr.width >= Math.min(180, vw * 0.35) && mr.height >= 60) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       function shouldHideForCleanSnapshot(el) {
         if (!el || el === document.documentElement || el === document.body) return false;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 650;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return false;
+        if (hasComicMediaInside(el, vw)) return false;
+
         const tag = el.tagName;
         if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER' || tag === 'ASIDE') {
           return true;
@@ -174,15 +191,16 @@ enum MangaPageScript {
         }
         const style = getComputedStyle(el);
         if (style.position === 'fixed' || style.position === 'sticky') {
-          // Only hide sticky/fixed bars/overlays, never a main reader wrapper containing comic images
-          const rect = el.getBoundingClientRect();
-          if (rect.height < window.innerHeight * 0.45 || !el.querySelector('img')) {
+          // Hide edge navbars or floating side action toolbars, never main comic layers
+          const isHorizontalEdgeBar = rect.height < vh * 0.25 && (rect.top <= 60 || rect.bottom >= vh - 60);
+          const isFloatingSideBar = rect.width < vw * 0.24 && rect.left > vw * 0.65;
+          if (isHorizontalEdgeBar || isFloatingSideBar || rect.height < vh * 0.35) {
             return true;
           }
         }
         const idClass = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
         if (!COMIC_HINT_REGEX.test(idClass) && IGNORE_ANCESTOR_REGEX.test(idClass)) {
-          if (!el.querySelector('img[width]') && el.getBoundingClientRect().height < window.innerHeight * 0.4) {
+          if (rect.height < vh * 0.35) {
             return true;
           }
         }
@@ -210,12 +228,12 @@ enum MangaPageScript {
           }
         }
 
-        // 2. Compute clean visible bounding rect of center comic panels in viewport
+        // 2. Always preserve FULL viewport height (0..vh) so multi-tile webtoon images
+        //    and text without speech bubbles near tile seams are never sliced or cropped out.
+        //    Only trim wide blank horizontal sidebars on wide/desktop layouts when safe.
         const candidates = collectComicCandidates();
         let minX = vw;
-        let minY = vh;
         let maxX = 0;
-        let maxY = 0;
         let foundVisibleComic = false;
 
         for (const c of candidates) {
@@ -224,21 +242,21 @@ enum MangaPageScript {
           const iy1 = Math.max(0, r.top);
           const ix2 = Math.min(vw, r.right);
           const iy2 = Math.min(vh, r.bottom);
-          if (ix2 - ix1 > 40 && iy2 - iy1 > 40) {
+          if (ix2 - ix1 > 60 && iy2 - iy1 > 40) {
             foundVisibleComic = true;
             minX = Math.min(minX, ix1);
-            minY = Math.min(minY, iy1);
             maxX = Math.max(maxX, ix2);
-            maxY = Math.max(maxY, iy2);
           }
         }
 
-        if (foundVisibleComic && (maxX - minX) >= 80 && (maxY - minY) >= 80) {
+        if (foundVisibleComic && (maxX - minX) >= vw * 0.48 && (minX > 16 || maxX < vw - 16)) {
           return {
             x: Math.floor(minX),
-            y: Math.floor(minY),
+            y: 0,
             width: Math.ceil(maxX - minX),
-            height: Math.ceil(maxY - minY),
+            height: vh,
+            viewportW: vw,
+            viewportH: vh,
             croppedToComic: true
           };
         }
@@ -248,6 +266,8 @@ enum MangaPageScript {
           y: 0,
           width: vw,
           height: vh,
+          viewportW: vw,
+          viewportH: vh,
           croppedToComic: false
         };
       }

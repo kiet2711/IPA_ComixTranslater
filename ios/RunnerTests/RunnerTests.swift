@@ -362,4 +362,108 @@ class RunnerTests: XCTestCase {
             }
         }
     }
+
+    func testFreeTextWithoutBubbleAndFullHeightSnapshotScript() throws {
+        // 1. Verify free-text without speech bubbles (maroon/black stylized webtoon narration)
+        let size = CGSize(width: 780, height: 1100)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let freeTextImage = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(red: 0.25, green: 0.04, blue: 0.14, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 740, width: 780, height: 360))
+
+            let pStyle = NSMutableParagraphStyle()
+            pStyle.alignment = .center
+            NSAttributedString(
+                string: "STILL...",
+                attributes: [
+                    .font: UIFont(name: "MarkerFelt-Wide", size: 32) ?? UIFont.boldSystemFont(ofSize: 32),
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: pStyle,
+                ]
+            ).draw(in: CGRect(x: 420, y: 90, width: 240, height: 55))
+
+            NSAttributedString(
+                string: "SOMETHING\nABOUT THIS TIME FEELS\nESPECIALLY OMINOUS.",
+                attributes: [
+                    .font: UIFont(name: "ChalkboardSE-Bold", size: 30) ?? UIFont.boldSystemFont(ofSize: 30),
+                    .foregroundColor: UIColor(red: 0.45, green: 0.02, blue: 0.08, alpha: 1.0),
+                    .paragraphStyle: pStyle,
+                ]
+            ).draw(in: CGRect(x: 110, y: 450, width: 560, height: 150))
+        }
+
+        let cg = try XCTUnwrap(freeTextImage.cgImage)
+        let inpainter = MangaVisionInpainter.shared
+        for detId in ["vision-only", "bubble-detector", "comic-text-detector"] {
+            let res = try inpainter.detectTextClusters(
+                cgImage: cg,
+                detectorModelId: detId,
+                verticalMangaText: true,
+                groupSpeechBubbles: true
+            )
+            let joinedAll = res.clusters.map(\.text).joined(separator: " ").uppercased()
+            XCTAssertTrue(joinedAll.contains("STILL"), "Detector \(detId) must detect free-text STILL; got: \(res.clusters.map(\.text))")
+            XCTAssertTrue(joinedAll.contains("OMINOUS"), "Detector \(detId) must detect free-text OMINOUS; got: \(res.clusters.map(\.text))")
+
+            let translations = Dictionary(uniqueKeysWithValues: res.clusters.map {
+                ($0.id, $0.text.uppercased().contains("STILL") ? "VẪN..." : "Có điều gì đó lần này cảm thấy bất an lạ thường.")
+            })
+            let rendered = try XCTUnwrap(inpainter.eraseAndOverlayText(
+                cgImage: cg,
+                clusters: res.clusters,
+                translations: translations,
+                inpaintModelId: "coregraphics-smart",
+                strokeMask: res.strokeMask,
+                preferredPtSize: 14,
+                fontName: "system",
+                autoFontSizeBySource: true,
+                comicUppercaseDialogue: true
+            ))
+            let rCg = try XCTUnwrap(rendered.cgImage)
+            let readback = try inpainter.detectTextClusters(
+                cgImage: rCg,
+                detectorModelId: "vision-only",
+                verticalMangaText: true,
+                groupSpeechBubbles: true
+            )
+            let readText = readback.clusters.map(\.text).joined(separator: " ").uppercased()
+            XCTAssertTrue(readText.contains("BẤT AN") || readText.contains("BAT AN"), "Rendered free-text pill should be legible for \(detId); got: \(readback.clusters.map(\.text))")
+        }
+
+        // 2. Verify prepareCleanSnapshot preserves FULL viewport height across multi-tile webtoon images
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        ucc.addUserScript(WKUserScript(source: MangaPageScript.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController = ucc
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let navDelegate = TestWebNavDelegate()
+        webView.navigationDelegate = navDelegate
+        let snapExp = expectation(description: "Verify prepareCleanSnapshot keeps full height across stacked tiles")
+        navDelegate.onFinish = {
+            webView.evaluateJavaScript("window.__ttApi && window.__ttApi.prepareCleanSnapshot()") { val, err in
+                XCTAssertNil(err)
+                let dict = val as? [String: Any]
+                XCTAssertEqual(dict?["y"] as? Double, 0.0, "Should never crop vertically inside viewport")
+                XCTAssertEqual(dict?["height"] as? Double, 844.0, "Should preserve full viewport height so top/bottom tiles never slice")
+                snapExp.fulfill()
+            }
+        }
+        let html = """
+        <!doctype html>
+        <html>
+          <head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>
+          <body style="margin:0;background:#fff;">
+            <img src="blob:https://comix.to/tile1" style="display:block;width:390px;height:420px;background:#fff;" />
+            <img src="https://cdn.example.com/tile2.jpg" style="display:block;width:390px;height:424px;background:#312;" />
+          </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://comix.to/")!)
+        wait(for: [snapExp], timeout: 10.0)
+        withExtendedLifetime((webView, navDelegate)) {}
+    }
 }

@@ -51,6 +51,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   final Set<String> _fetchingImageIds = {};
 
   bool _isTranslatingViewport = false;
+  ScanPreviewPayload? _scanPreview;
   ViewportTranslateResult? _activeOverlay;
   bool _holdingOriginal = false;
   double _cleanScrollAccum = 0.0;
@@ -128,6 +129,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _canGoBack = canBack;
         _canGoForward = canFwd;
         _activeOverlay = null;
+        _scanPreview = null;
       });
     };
 
@@ -145,6 +147,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
       if (!mounted || _isOnStartPage || !_hasOpenedPage) return;
       if (_urlFocusNode.hasFocus || _activeOverlay != null) return;
       _setImmersive(immersive);
+    };
+
+    ctrl.onScanPreviewBoxes = (preview) {
+      if (!mounted || !_isTranslatingViewport) return;
+      setState(() {
+        _scanPreview = preview;
+      });
     };
 
     ctrl.onExtractedImages = (images, pageUrl, title) {
@@ -233,6 +242,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     HapticFeedback.mediumImpact();
     setState(() {
       _isTranslatingViewport = true;
+      _scanPreview = null;
       _holdingOriginal = false;
     });
 
@@ -255,15 +265,22 @@ class _BrowserScreenState extends State<BrowserScreen> {
       HapticFeedback.lightImpact();
       setState(() {
         _isTranslatingViewport = false;
+        _scanPreview = null;
         _activeOverlay = result;
       });
     } on PlatformException catch (e) {
       if (!mounted) return;
-      setState(() => _isTranslatingViewport = false);
+      setState(() {
+        _isTranslatingViewport = false;
+        _scanPreview = null;
+      });
       _showTranslateErrorSnackBar(e.message ?? 'Không dịch được đoạn này.');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isTranslatingViewport = false);
+      setState(() {
+        _isTranslatingViewport = false;
+        _scanPreview = null;
+      });
       _showTranslateErrorSnackBar(e.toString());
     }
   }
@@ -498,6 +515,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
                         _buildStartPage()
                       else if (_viewMode == BrowserViewMode.extractedCenterOnly)
                         _buildCleanReaderView(),
+                      if (showWebArea &&
+                          _isTranslatingViewport &&
+                          _scanPreview != null)
+                        _TextboxScanOverlay(preview: _scanPreview!),
                       if (showWebArea && _activeOverlay != null)
                         _buildTranslatedSnapshotOverlay(_activeOverlay!),
                       if (showWebArea && widget.isImmersive)
@@ -559,17 +580,22 @@ class _BrowserScreenState extends State<BrowserScreen> {
       top: overlay.y,
       width: overlay.width,
       height: overlay.height,
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 140),
-        opacity: _holdingOriginal ? 0.0 : 1.0,
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border.all(
-              color: const Color(0xFF818CF8).withValues(alpha: 0.75),
-              width: 1.5,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0.0, end: 1.0),
+        duration: const Duration(milliseconds: 190),
+        curve: Curves.easeOutCubic,
+        builder: (_, reveal, child) => Opacity(opacity: reveal, child: child),
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 140),
+          opacity: _holdingOriginal ? 0.0 : 1.0,
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+                width: 1.0,
+              ),
             ),
-          ),
-          child: Stack(
+            child: Stack(
             fit: StackFit.expand,
             children: [
               Image.memory(
@@ -616,6 +642,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -1531,6 +1558,121 @@ class _ModePill extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TextboxScanOverlay extends StatefulWidget {
+  const _TextboxScanOverlay({required this.preview});
+
+  final ScanPreviewPayload preview;
+
+  @override
+  State<_TextboxScanOverlay> createState() => _TextboxScanOverlayState();
+}
+
+class _TextboxScanOverlayState extends State<_TextboxScanOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.preview;
+    if (p.boxes.isEmpty || p.width <= 0 || p.height <= 0) {
+      return const SizedBox.shrink();
+    }
+
+    return Positioned(
+      left: p.x,
+      top: p.y,
+      width: p.width,
+      height: p.height,
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final pulse = _controller.value;
+            final strokeAlpha = 0.68 + 0.28 * pulse;
+            final fillAlpha = 0.06 + 0.06 * pulse;
+            return Stack(
+              children: [
+                for (int i = 0; i < p.boxes.length; i++)
+                  _buildHighlightBox(
+                    normRect: p.boxes[i],
+                    index: i,
+                    canvasWidth: p.width,
+                    canvasHeight: p.height,
+                    strokeAlpha: strokeAlpha,
+                    fillAlpha: fillAlpha,
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHighlightBox({
+    required Rect normRect,
+    required int index,
+    required double canvasWidth,
+    required double canvasHeight,
+    required double strokeAlpha,
+    required double fillAlpha,
+  }) {
+    final left = (normRect.left * canvasWidth - 4).clamp(0.0, canvasWidth);
+    final top = (normRect.top * canvasHeight - 2.5).clamp(0.0, canvasHeight);
+    final right =
+        ((normRect.left + normRect.width) * canvasWidth + 4).clamp(0.0, canvasWidth);
+    final bottom =
+        ((normRect.top + normRect.height) * canvasHeight + 2.5).clamp(0.0, canvasHeight);
+    final w = (right - left).clamp(8.0, canvasWidth);
+    final h = (bottom - top).clamp(8.0, canvasHeight);
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: w,
+      height: h,
+      child: TweenAnimationBuilder<double>(
+        key: ValueKey('scan_${index}_${normRect.left}_${normRect.top}'),
+        tween: Tween<double>(begin: 0.0, end: 1.0),
+        duration: Duration(milliseconds: (160 + index * 35).clamp(160, 460)),
+        curve: Curves.easeOutCubic,
+        builder: (_, reveal, child) => Opacity(
+          opacity: reveal,
+          child: Transform.scale(
+            scale: 0.96 + 0.04 * reveal,
+            child: child,
+          ),
+        ),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFFF59E0B).withValues(alpha: fillAlpha),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: const Color(0xFFD97706).withValues(alpha: strokeAlpha),
+              width: 1.5,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFF59E0B).withValues(alpha: 0.22 * strokeAlpha),
+                blurRadius: 6,
+              ),
+            ],
+          ),
         ),
       ),
     );

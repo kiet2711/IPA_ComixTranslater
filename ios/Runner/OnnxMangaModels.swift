@@ -368,7 +368,8 @@ final class ComicTextBubbleDetectorOnnx {
 
     private let resourceName = "detector-v4-s_int8"
     private let inputSize = 640
-    private let confidenceThreshold: Float = 0.30
+    private let bubbleConfidenceThreshold: Float = 0.30
+    private let freeTextConfidenceThreshold: Float = 0.22
 
     var isAvailable: Bool {
         Bundle.main.url(forResource: resourceName, withExtension: "onnx") != nil
@@ -425,8 +426,10 @@ final class ComicTextBubbleDetectorOnnx {
 
         let count = min(labels.count, min(scores.count, boxes.count / 4))
         for i in 0..<count {
+            let label = labels[i]
             let score = scores[i]
-            guard score >= confidenceThreshold else { continue }
+            let threshold = (label == 0) ? bubbleConfidenceThreshold : freeTextConfidenceThreshold
+            guard score >= threshold else { continue }
             let x1 = CGFloat(boxes[i * 4 + 0])
             let y1 = CGFloat(boxes[i * 4 + 1])
             let x2 = CGFloat(boxes[i * 4 + 2])
@@ -434,7 +437,6 @@ final class ComicTextBubbleDetectorOnnx {
             let rect = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).intersection(imgBounds)
             guard !rect.isNull, rect.width >= 10, rect.height >= 10 else { continue }
 
-            let label = labels[i]
             if label == 0 {
                 rawBubbles.append(ScoredBox(rect: rect, score: score))
             } else if label == 1 || label == 2 {
@@ -563,7 +565,7 @@ final class ComicTextDetectorOnnx {
                 while sy < y1 && !active {
                     var sx = x0
                     while sx < x1 {
-                        if readSeg(sy, sx) >= 0.30 {
+                        if readSeg(sy, sx) >= 0.25 {
                             active = true
                             break
                         }

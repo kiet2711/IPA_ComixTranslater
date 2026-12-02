@@ -126,6 +126,7 @@ final class MangaVisionInpainter {
         comicUppercaseDialogue: Bool = true,
         verticalMangaText: Bool,
         groupSpeechBubbles: Bool,
+        onDetectedPreview: (([CGRect]) -> Void)? = nil,
         completion: @escaping (Result<(Data, Int, [TranslatedBubblePair]), Error>) -> Void
     ) {
         guard let cgImage = uiImage.cgImage else {
@@ -146,6 +147,23 @@ final class MangaVisionInpainter {
                 guard !clusters.isEmpty else {
                     completion(.failure(MangaPipelineError.noTextDetected))
                     return
+                }
+
+                if let previewCb = onDetectedPreview {
+                    let imgW = CGFloat(max(1, cgImage.width))
+                    let imgH = CGFloat(max(1, cgImage.height))
+                    let rawLines = clusters.flatMap { $0.lineBoxes.isEmpty ? [$0.box] : $0.lineBoxes }
+                    let normalized = rawLines.map { r in
+                        CGRect(
+                            x: max(0, min(1, r.minX / imgW)),
+                            y: max(0, min(1, r.minY / imgH)),
+                            width: max(0.01, min(1, r.width / imgW)),
+                            height: max(0.01, min(1, r.height / imgH))
+                        )
+                    }
+                    DispatchQueue.main.async {
+                        previewCb(normalized)
+                    }
                 }
 
                 let inputs = clusters.map { OcrClusterInput(id: $0.id, text: $0.text) }
@@ -222,12 +240,14 @@ final class MangaVisionInpainter {
         request.recognitionLanguages = ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"]
         // False keeps short SFX and stylized comic fonts from getting dropped
         request.usesLanguageCorrection = false
-        request.minimumTextHeight = 0.012
+        request.minimumTextHeight = 0.008
 
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         try handler.perform([request])
 
-        guard let observations = request.results, !observations.isEmpty else {
+        let observations = request.results ?? []
+        let hasDetectorRegions = (detResult.map { !$0.bubbleBoxes.isEmpty || !$0.textBoxes.isEmpty } ?? false)
+        guard !observations.isEmpty || hasDetectorRegions else {
             return ([], detResult?.strokeMask)
         }
 
@@ -243,7 +263,7 @@ final class MangaVisionInpainter {
         for obs in observations {
             guard let candidate = obs.topCandidates(1).first else { continue }
             let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, candidate.confidence >= 0.15 else { continue }
+            guard !trimmed.isEmpty, candidate.confidence >= 0.10 else { continue }
 
             let bb = obs.boundingBox
             let rect = CGRect(
@@ -252,11 +272,11 @@ final class MangaVisionInpainter {
                 width: bb.width * imgW,
                 height: bb.height * imgH
             )
-            if rect.width < 8 || rect.height < 8 { continue }
+            if rect.width < 6 || rect.height < 6 { continue }
             rawList.append(RawObs(rect: rect, text: trimmed))
         }
 
-        guard !rawList.isEmpty else { return ([], detResult?.strokeMask) }
+        guard !rawList.isEmpty || hasDetectorRegions else { return ([], detResult?.strokeMask) }
 
         func orderedText(from members: [RawObs]) -> (joined: String, avgVertical: Bool) {
             let avgVertical = members.filter { $0.rect.height > $0.rect.width * 1.15 }.count >= (members.count + 1) / 2
@@ -345,27 +365,28 @@ final class MangaVisionInpainter {
             }
 
             // Fallback: if the AI detector found a text/bubble box where full-page Vision OCR missed text
-            // (e.g. small or stylized text), run a tight cropped Vision OCR pass inside that region.
+            // (e.g. small, stylized, or free-text on artwork), run a tight upscaled cropped Vision OCR pass.
             let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
             for (rIdx, region) in regions.enumerated() where regionMembers[rIdx].isEmpty {
-                let cropRect = region.rect.insetBy(dx: -8, dy: -8).intersection(imgBounds).integral
-                guard cropRect.width >= 16, cropRect.height >= 16,
+                let cropRect = region.rect.insetBy(dx: -12, dy: -12).intersection(imgBounds).integral
+                guard cropRect.width >= 14, cropRect.height >= 14,
                       let subCg = cgImage.cropping(to: cropRect) else {
                     continue
                 }
+                let ocrCg = Self.upscaleForTightOcrIfNeeded(subCg) ?? subCg
                 let subReq = VNRecognizeTextRequest()
                 subReq.recognitionLevel = .accurate
                 subReq.automaticallyDetectsLanguage = true
                 subReq.recognitionLanguages = ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"]
                 subReq.usesLanguageCorrection = false
-                subReq.minimumTextHeight = 0.08
-                let subHandler = VNImageRequestHandler(cgImage: subCg, orientation: .up, options: [:])
+                subReq.minimumTextHeight = 0.03
+                let subHandler = VNImageRequestHandler(cgImage: ocrCg, orientation: .up, options: [:])
                 try? subHandler.perform([subReq])
                 guard let subObs = subReq.results, !subObs.isEmpty else { continue }
                 for obs in subObs {
                     guard let candidate = obs.topCandidates(1).first else { continue }
                     let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, candidate.confidence >= 0.12 else { continue }
+                    guard !trimmed.isEmpty, candidate.confidence >= 0.08 else { continue }
                     let bb = obs.boundingBox
                     let mappedRect = CGRect(
                         x: cropRect.minX + bb.minX * cropRect.width,
@@ -417,11 +438,14 @@ final class MangaVisionInpainter {
                     let r2 = remaining[j].rect
                     let refUnit = max(min(r1.height, r1.width), min(r2.height, r2.width), 18)
                     let gapX = max(refUnit * 1.25, imgW * 0.028)
-                    let gapY = max(refUnit * 1.05, imgH * 0.020)
+                    let gapY = max(refUnit * 1.40, imgH * 0.025)
+                    let horizontalClose = !CGRect(x: r1.minX - gapX, y: 0, width: r1.width + gapX * 2, height: 1)
+                        .intersection(CGRect(x: r2.minX, y: 0, width: r2.width, height: 1)).isNull
+                        || abs(r1.midX - r2.midX) <= max(r1.width, r2.width) * 0.55
 
-                    if r1.insetBy(dx: -gapX, dy: -gapY).intersects(r2) {
+                    if horizontalClose && r1.insetBy(dx: -gapX, dy: -gapY).intersects(r2) {
                         let merged = r1.union(r2)
-                        if merged.width < imgW * 0.70 && merged.height < imgH * 0.42 {
+                        if merged.width < imgW * 0.78 && merged.height < imgH * 0.46 {
                             union(i, j)
                         }
                     }
@@ -612,11 +636,33 @@ final class MangaVisionInpainter {
                     resolutionFactor: resolutionFactor,
                     fontName: fontName,
                     isUniformBubble: analysis.isUniformBubble,
+                    hasSpeechBubble: cluster.bubbleBox != nil,
                     luminance: analysis.luminance,
                     comicUppercaseDialogue: comicUppercaseDialogue
                 )
             }
         }
+    }
+
+    private static func upscaleForTightOcrIfNeeded(_ src: CGImage) -> CGImage? {
+        guard src.width < 180 || src.height < 140 else { return nil }
+        let outW = min(640, src.width * 2)
+        let outH = min(640, src.height * 2)
+        guard outW > src.width, outH > src.height,
+              let ctx = CGContext(
+                  data: nil,
+                  width: outW,
+                  height: outH,
+                  bitsPerComponent: 8,
+                  bytesPerRow: outW * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+              ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(src, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+        return ctx.makeImage()
     }
 
     // MARK: - Background Analysis & Diffusion Inpainting
@@ -1101,6 +1147,7 @@ final class MangaVisionInpainter {
         resolutionFactor: CGFloat,
         fontName: String,
         isUniformBubble: Bool,
+        hasSpeechBubble: Bool,
         luminance: CGFloat,
         comicUppercaseDialogue: Bool
     ) {
@@ -1196,7 +1243,54 @@ final class MangaVisionInpainter {
         )
 
         cgContext.saveGState()
-        cgContext.clip(to: rect.insetBy(dx: -2, dy: -2))
+        cgContext.clip(to: rect.insetBy(dx: -16, dy: -16))
+
+        // Draw subtle rounded pill + soft halo behind free-text (matching clean webtoon overlay style)
+        if !hasSpeechBubble {
+            let padX = max(10, chosenFont.pointSize * 0.55)
+            let padY = max(5, chosenFont.pointSize * 0.28)
+            let badgeW = min(rect.width + 12, ceil(chosenBounds.width) + padX * 2)
+            let badgeH = min(rect.height + 10, ceil(chosenBounds.height) + padY * 2)
+            let badgeRect = CGRect(
+                x: rect.midX - badgeW * 0.5,
+                y: targetRect.minY + (ceil(chosenBounds.height) - badgeH) * 0.5,
+                width: badgeW,
+                height: badgeH
+            )
+            let cornerR = min(14, badgeRect.height * 0.30)
+            let pillPath = CGPath(roundedRect: badgeRect, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
+
+            cgContext.saveGState()
+            if isUniformBubble && luminance > 0.52 {
+                cgContext.setShadow(
+                    offset: CGSize(width: 0, height: 1),
+                    blur: 10,
+                    color: UIColor(white: 0.94, alpha: 0.90).cgColor
+                )
+                cgContext.setFillColor(UIColor(white: 0.985, alpha: 0.92).cgColor)
+                cgContext.addPath(pillPath)
+                cgContext.fillPath()
+                cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+                cgContext.setStrokeColor(UIColor.black.withAlphaComponent(0.06).cgColor)
+                cgContext.setLineWidth(1.0)
+                cgContext.addPath(pillPath)
+                cgContext.strokePath()
+            } else if !isUniformBubble {
+                let pillFill = (luminance > 0.62)
+                    ? UIColor(white: 0.98, alpha: 0.82).cgColor
+                    : UIColor(red: 0.05, green: 0.07, blue: 0.13, alpha: 0.56).cgColor
+                let glowCol = (luminance > 0.62)
+                    ? UIColor(white: 0.96, alpha: 0.70).cgColor
+                    : UIColor.black.withAlphaComponent(0.45).cgColor
+                cgContext.setShadow(offset: .zero, blur: 9, color: glowCol)
+                cgContext.setFillColor(pillFill)
+                cgContext.addPath(pillPath)
+                cgContext.fillPath()
+            }
+            cgContext.restoreGState()
+        }
+
+        cgContext.clip(to: rect.insetBy(dx: -4, dy: -4))
         cgContext.setLineJoin(.round)
         cgContext.setLineCap(.round)
 

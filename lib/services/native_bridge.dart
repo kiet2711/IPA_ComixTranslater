@@ -29,6 +29,22 @@ class TranslatedBubbleTextPair {
   final String vi;
 }
 
+class ScanPreviewPayload {
+  const ScanPreviewPayload({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.boxes,
+  });
+
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final List<Rect> boxes;
+}
+
 class ViewportTranslateResult {
   const ViewportTranslateResult({
     required this.bytes,
@@ -180,6 +196,7 @@ class NativeBrowserController {
   void Function(String title)? onTitleChanged;
   void Function(int count)? onBlockedCountChanged;
   void Function(bool immersive)? onImmersiveChanged;
+  void Function(ScanPreviewPayload preview)? onScanPreviewBoxes;
   void Function(List<ExtractedWebImage> images, String pageUrl, String title)?
       onExtractedImages;
 
@@ -204,6 +221,26 @@ class NativeBrowserController {
         onBlockedCountChanged?.call((args['count'] as num?)?.toInt() ?? 0);
       case 'onImmersiveChanged':
         onImmersiveChanged?.call(args['immersive'] == true);
+      case 'onScanPreviewBoxes':
+        final rawBoxes = (args['boxes'] as List?) ?? const [];
+        final parsedBoxes = rawBoxes.map((e) {
+          final m = (e as Map).cast<String, dynamic>();
+          return Rect.fromLTWH(
+            (m['x'] as num?)?.toDouble() ?? 0,
+            (m['y'] as num?)?.toDouble() ?? 0,
+            (m['w'] as num?)?.toDouble() ?? 0,
+            (m['h'] as num?)?.toDouble() ?? 0,
+          );
+        }).toList();
+        onScanPreviewBoxes?.call(
+          ScanPreviewPayload(
+            x: (args['x'] as num?)?.toDouble() ?? 0,
+            y: (args['y'] as num?)?.toDouble() ?? 0,
+            width: (args['width'] as num?)?.toDouble() ?? 0,
+            height: (args['height'] as num?)?.toDouble() ?? 0,
+            boxes: parsedBoxes,
+          ),
+        );
       case 'onExtractedImages':
         final rawList = (args['images'] as List?) ?? const [];
         final parsed = rawList.map((e) {

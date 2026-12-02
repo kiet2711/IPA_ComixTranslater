@@ -613,7 +613,16 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
                let y = dict["y"] as? Double,
                let w = dict["width"] as? Double,
                let h = dict["height"] as? Double {
-                let candidate = CGRect(x: x, y: y, width: w, height: h).intersection(bounds)
+                let vpW = (dict["viewportW"] as? Double) ?? Double(bounds.width)
+                let vpH = (dict["viewportH"] as? Double) ?? Double(bounds.height)
+                let scaleX = vpW > 1 ? (bounds.width / CGFloat(vpW)) : 1.0
+                let scaleY = vpH > 1 ? (bounds.height / CGFloat(vpH)) : 1.0
+                let candidate = CGRect(
+                    x: CGFloat(x) * scaleX,
+                    y: CGFloat(y) * scaleY,
+                    width: CGFloat(w) * scaleX,
+                    height: CGFloat(h) * scaleY
+                ).intersection(bounds)
                 if candidate.width >= 60 && candidate.height >= 60 {
                     cropRect = candidate
                     croppedToComic = (dict["croppedToComic"] as? Bool) ?? false
@@ -622,8 +631,8 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
 
             let snapConfig = WKSnapshotConfiguration()
             snapConfig.rect = cropRect
-            // Capture crisp 2x (~780-960px wide) instead of 3x (~1170px) to cut OCR/ML pixel load by ~55%.
-            let targetWidth = min(max(Double(cropRect.width) * 2.0, 640.0), 960.0)
+            // Capture sharp ~2.2x (720..1080px wide) so small stylized free-text and Korean/Japanese strokes stay clear
+            let targetWidth = min(max(Double(cropRect.width) * 2.2, 720.0), 1080.0)
             snapConfig.snapshotWidth = NSNumber(value: Int(targetWidth.rounded()))
             snapConfig.afterScreenUpdates = true
 
@@ -653,7 +662,24 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
                     autoFontSizeBySource: cfg.autoFontSizeBySource,
                     comicUppercaseDialogue: cfg.comicUppercaseDialogue,
                     verticalMangaText: cfg.verticalMangaText,
-                    groupSpeechBubbles: cfg.groupSpeechBubbles
+                    groupSpeechBubbles: cfg.groupSpeechBubbles,
+                    onDetectedPreview: { [weak self] normalizedBoxes in
+                        let serialized: [[String: Double]] = normalizedBoxes.map { box in
+                            [
+                                "x": Double(box.minX),
+                                "y": Double(box.minY),
+                                "w": Double(box.width),
+                                "h": Double(box.height),
+                            ]
+                        }
+                        self?.channel.invokeMethod("onScanPreviewBoxes", arguments: [
+                            "x": Double(cropRect.minX),
+                            "y": Double(cropRect.minY),
+                            "width": Double(cropRect.width),
+                            "height": Double(cropRect.height),
+                            "boxes": serialized,
+                        ])
+                    }
                 ) { transRes in
                     DispatchQueue.main.async {
                         switch transRes {
