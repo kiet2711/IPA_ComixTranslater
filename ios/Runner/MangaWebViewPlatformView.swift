@@ -17,6 +17,7 @@ final class MangaNativeConfig {
 
     var selectedModelId: String = "gemini-3.5-flash-lite"
     var inpaintModelId: String = "coregraphics-smart"
+    var detectorModelId: String = "vision-only"
     var translationStyle: String = "Tự nhiên (Truyện tranh)"
     var translatedFontSize: Double = 14.0
     var translatedFontName: String = "system"
@@ -35,6 +36,7 @@ final class MangaNativeConfig {
     func load() {
         if let m = defaults.string(forKey: "tt_model_id") { selectedModelId = m }
         if let inp = defaults.string(forKey: "tt_inpaint_model") { inpaintModelId = inp }
+        if let det = defaults.string(forKey: "tt_detector_model") { detectorModelId = det }
         if let s = defaults.string(forKey: "tt_style") { translationStyle = s }
         if defaults.object(forKey: "tt_font_size") != nil {
             translatedFontSize = defaults.double(forKey: "tt_font_size")
@@ -81,6 +83,10 @@ final class MangaNativeConfig {
         if let inp = dict["inpaintModelId"] as? String {
             inpaintModelId = inp
             defaults.set(inp, forKey: "tt_inpaint_model")
+        }
+        if let det = dict["detectorModelId"] as? String {
+            detectorModelId = det
+            defaults.set(det, forKey: "tt_detector_model")
         }
         if let s = dict["translationStyle"] as? String {
             translationStyle = s
@@ -144,6 +150,7 @@ final class MangaNativeConfig {
         return [
             "selectedModelId": selectedModelId,
             "inpaintModelId": inpaintModelId,
+            "detectorModelId": detectorModelId,
             "translationStyle": translationStyle,
             "translatedFontSize": translatedFontSize,
             "translatedFontName": translatedFontName,
@@ -247,6 +254,7 @@ final class MangaNativeChannelHandler {
                     uiImage,
                     modelId: cfg.selectedModelId,
                     inpaintModelId: cfg.inpaintModelId,
+                    detectorModelId: cfg.detectorModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
                     fontSizeScale: cfg.translatedFontSize,
@@ -561,6 +569,9 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
 
             let snapConfig = WKSnapshotConfiguration()
             snapConfig.rect = cropRect
+            // Capture crisp 2x (~780-960px wide) instead of 3x (~1170px) to cut OCR/ML pixel load by ~55%.
+            let targetWidth = min(max(Double(cropRect.width) * 2.0, 640.0), 960.0)
+            snapConfig.snapshotWidth = NSNumber(value: Int(targetWidth.rounded()))
             snapConfig.afterScreenUpdates = true
 
             self.webView.takeSnapshot(with: snapConfig) { [weak self] image, error in
@@ -580,6 +591,7 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
                     image,
                     modelId: cfg.selectedModelId,
                     inpaintModelId: cfg.inpaintModelId,
+                    detectorModelId: cfg.detectorModelId,
                     apiKey: cfg.geminiApiKey,
                     translationStyle: cfg.translationStyle,
                     fontSizeScale: cfg.translatedFontSize,
@@ -646,34 +658,75 @@ final class MangaWebViewPlatformView: NSObject, FlutterPlatformView, WKNavigatio
         let group = DispatchGroup()
         let store = WKContentRuleListStore.default()!
 
-        if cfg.easyListEnabled {
+        func loadOrCompileRuleList(
+            identifier: String,
+            encodedJson: String,
+            fallbackJson: String? = nil
+        ) {
             group.enter()
-            store.compileContentRuleList(
-                forIdentifier: "TruyenEasyListRules",
-                encodedContentRuleList: AdBlockRules.easyListJson
-            ) { ruleList, error in
-                if let ruleList = ruleList {
-                    ucc.add(ruleList)
-                } else if let error = error {
-                    NSLog("AdBlock EasyList compile warning: \(error.localizedDescription)")
+            store.lookUpContentRuleList(forIdentifier: identifier) { cachedList, _ in
+                if let cachedList = cachedList {
+                    DispatchQueue.main.async {
+                        ucc.add(cachedList)
+                    }
+                    group.leave()
+                    return
                 }
-                group.leave()
+                store.compileContentRuleList(
+                    forIdentifier: identifier,
+                    encodedContentRuleList: encodedJson
+                ) { ruleList, error in
+                    if let ruleList = ruleList {
+                        DispatchQueue.main.async {
+                            ucc.add(ruleList)
+                        }
+                        group.leave()
+                        return
+                    }
+                    if let error = error {
+                        NSLog("AdBlock \(identifier) compile warning: \(error.localizedDescription)")
+                    }
+                    if let fallbackJson = fallbackJson {
+                        store.compileContentRuleList(
+                            forIdentifier: "\(identifier)Fallback",
+                            encodedContentRuleList: fallbackJson
+                        ) { fallbackList, fallbackError in
+                            if let fallbackList = fallbackList {
+                                DispatchQueue.main.async {
+                                    ucc.add(fallbackList)
+                                }
+                            } else if let fallbackError = fallbackError {
+                                NSLog("AdBlock \(identifier) fallback warning: \(fallbackError.localizedDescription)")
+                            }
+                            group.leave()
+                        }
+                    } else {
+                        group.leave()
+                    }
+                }
             }
         }
 
+        if cfg.easyListEnabled {
+            loadOrCompileRuleList(
+                identifier: "TruyenEasyListNetworkV3",
+                encodedJson: AdBlockRules.loadEasyListNetworkJson(),
+                fallbackJson: AdBlockRules.easyListJson
+            )
+        }
+
+        if cfg.cosmeticCssEnabled, let cosmeticJson = AdBlockRules.loadEasyListCosmeticJson() {
+            loadOrCompileRuleList(
+                identifier: "TruyenEasyListCosmeticV2",
+                encodedJson: cosmeticJson
+            )
+        }
+
         if cfg.mangaPopupEnabled {
-            group.enter()
-            store.compileContentRuleList(
-                forIdentifier: "TruyenMangaPopupRules",
-                encodedContentRuleList: AdBlockRules.mangaPopupJson
-            ) { ruleList, error in
-                if let ruleList = ruleList {
-                    ucc.add(ruleList)
-                } else if let error = error {
-                    NSLog("AdBlock Popup compile warning: \(error.localizedDescription)")
-                }
-                group.leave()
-            }
+            loadOrCompileRuleList(
+                identifier: "TruyenMangaPopupRules",
+                encodedJson: AdBlockRules.mangaPopupJson
+            )
         }
 
         group.notify(queue: .main) {

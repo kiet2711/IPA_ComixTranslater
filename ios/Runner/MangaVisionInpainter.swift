@@ -7,6 +7,7 @@ struct TextCluster {
     var box: CGRect       // Top-left pixel coordinates in image space
     var text: String
     var isVertical: Bool
+    var bubbleBox: CGRect? = nil
 }
 
 struct TranslatedBubblePair {
@@ -113,6 +114,7 @@ final class MangaVisionInpainter {
         _ uiImage: UIImage,
         modelId: String,
         inpaintModelId: String = "coregraphics-smart",
+        detectorModelId: String = "vision-only",
         apiKey: String,
         translationStyle: String,
         fontSizeScale: Double,
@@ -128,11 +130,13 @@ final class MangaVisionInpainter {
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let clusters = try self.detectTextClusters(
+                let detected = try self.detectTextClusters(
                     cgImage: cgImage,
+                    detectorModelId: detectorModelId,
                     verticalMangaText: verticalMangaText,
                     groupSpeechBubbles: groupSpeechBubbles
                 )
+                let clusters = detected.clusters
 
                 guard !clusters.isEmpty else {
                     completion(.failure(MangaPipelineError.noTextDetected))
@@ -164,6 +168,7 @@ final class MangaVisionInpainter {
                                 clusters: clusters,
                                 translations: translatedMap,
                                 inpaintModelId: inpaintModelId,
+                                strokeMask: detected.strokeMask,
                                 preferredPtSize: fontSizeScale,
                                 fontName: fontName
                             ), let outData = rendered.jpegData(compressionQuality: 0.92) else {
@@ -180,11 +185,19 @@ final class MangaVisionInpainter {
         }
     }
 
-    private func detectTextClusters(
+    func detectTextClusters(
         cgImage: CGImage,
+        detectorModelId: String,
         verticalMangaText: Bool,
         groupSpeechBubbles: Bool
-    ) throws -> [TextCluster] {
+    ) throws -> (clusters: [TextCluster], strokeMask: [UInt8]?) {
+        var detResult: MangaDetectionResult?
+        if detectorModelId == "bubble-detector" {
+            detResult = ComicTextBubbleDetectorOnnx.shared.detect(cgImage: cgImage)
+        } else if detectorModelId == "comic-text-detector" {
+            detResult = ComicTextDetectorOnnx.shared.detect(cgImage: cgImage)
+        }
+
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.automaticallyDetectsLanguage = true
@@ -197,7 +210,7 @@ final class MangaVisionInpainter {
         try handler.perform([request])
 
         guard let observations = request.results, !observations.isEmpty else {
-            return []
+            return ([], detResult?.strokeMask)
         }
 
         let imgW = CGFloat(cgImage.width)
@@ -225,75 +238,11 @@ final class MangaVisionInpainter {
             rawList.append(RawObs(rect: rect, text: trimmed))
         }
 
-        guard !rawList.isEmpty else { return [] }
+        guard !rawList.isEmpty else { return ([], detResult?.strokeMask) }
 
-        if !groupSpeechBubbles {
-            return rawList.enumerated().map { idx, item in
-                TextCluster(
-                    id: idx,
-                    box: item.rect,
-                    text: item.text,
-                    isVertical: item.rect.height > item.rect.width * 1.25
-                )
-            }
-        }
-
-        let n = rawList.count
-        var parent = Array(0..<n)
-
-        func find(_ x: Int) -> Int {
-            var v = x
-            while parent[v] != v {
-                parent[v] = parent[parent[v]]
-                v = parent[v]
-            }
-            return v
-        }
-
-        func union(_ a: Int, _ b: Int) {
-            let ra = find(a)
-            let rb = find(b)
-            if ra != rb { parent[rb] = ra }
-        }
-
-        for i in 0..<n {
-            for j in (i + 1)..<n {
-                let r1 = rawList[i].rect
-                let r2 = rawList[j].rect
-                let refUnit = max(min(r1.height, r1.width), min(r2.height, r2.width), 18)
-                let gapX = max(refUnit * 1.25, imgW * 0.028)
-                let gapY = max(refUnit * 1.05, imgH * 0.020)
-
-                if r1.insetBy(dx: -gapX, dy: -gapY).intersects(r2) {
-                    let merged = r1.union(r2)
-                    if merged.width < imgW * 0.70 && merged.height < imgH * 0.42 {
-                        union(i, j)
-                    }
-                }
-            }
-        }
-
-        var groups: [Int: [RawObs]] = [:]
-        for i in 0..<n {
-            groups[find(i), default: []].append(rawList[i])
-        }
-
-        var clusters: [TextCluster] = []
-        let sortedGroupKeys = groups.keys.sorted { k1, k2 in
-            let r1 = groups[k1]!.reduce(CGRect.null) { $0.union($1.rect) }
-            let r2 = groups[k2]!.reduce(CGRect.null) { $0.union($1.rect) }
-            if abs(r1.minY - r2.minY) > 40 {
-                return r1.minY < r2.minY
-            }
-            return verticalMangaText ? (r1.maxX > r2.maxX) : (r1.minX < r2.minX)
-        }
-
-        for (clusterIdx, key) in sortedGroupKeys.enumerated() {
-            let members = groups[key]!
-            let unionBox = members.reduce(CGRect.null) { $0.union($1.rect) }
+        func orderedText(from members: [RawObs]) -> (joined: String, avgVertical: Bool) {
             let avgVertical = members.filter { $0.rect.height > $0.rect.width * 1.15 }.count >= (members.count + 1) / 2
-
-            let orderedMembers = members.sorted { a, b in
+            let ordered = members.sorted { a, b in
                 if verticalMangaText && avgVertical {
                     if abs(a.rect.midX - b.rect.midX) > 12 {
                         return a.rect.midX > b.rect.midX
@@ -306,26 +255,197 @@ final class MangaVisionInpainter {
                     return a.rect.minX < b.rect.minX
                 }
             }
+            return (ordered.map(\.text).joined(separator: " "), avgVertical)
+        }
 
-            let joinedText = orderedMembers.map(\.text).joined(separator: " ")
-            clusters.append(
+        if !groupSpeechBubbles {
+            let clusters = rawList.enumerated().map { idx, item in
                 TextCluster(
-                    id: clusterIdx,
-                    box: unionBox,
-                    text: joinedText,
-                    isVertical: avgVertical
+                    id: idx,
+                    box: item.rect,
+                    text: item.text,
+                    isVertical: item.rect.height > item.rect.width * 1.25
                 )
+            }
+            return (clusters, detResult?.strokeMask)
+        }
+
+        struct CandidateGroup {
+            var box: CGRect
+            var bubbleBox: CGRect?
+            var members: [RawObs]
+        }
+
+        var builtGroups: [CandidateGroup] = []
+        var assignedIndices = Set<Int>()
+
+        if let det = detResult, (!det.bubbleBoxes.isEmpty || !det.textBoxes.isEmpty) {
+            struct Region {
+                let rect: CGRect
+                let isBubble: Bool
+            }
+
+            var regions: [Region] = det.bubbleBoxes.map { Region(rect: $0, isBubble: true) }
+            for tb in det.textBoxes {
+                let tbArea = max(1.0, tb.width * tb.height)
+                let alreadyCovered = det.bubbleBoxes.contains { bb in
+                    let inter = bb.intersection(tb)
+                    return !inter.isNull && (inter.width * inter.height) / tbArea >= 0.5
+                }
+                if !alreadyCovered {
+                    regions.append(Region(rect: tb, isBubble: false))
+                }
+            }
+
+            var regionMembers: [[RawObs]] = Array(repeating: [], count: regions.count)
+            for (idx, obs) in rawList.enumerated() {
+                let obsCenter = CGPoint(x: obs.rect.midX, y: obs.rect.midY)
+                let obsArea = max(1.0, obs.rect.width * obs.rect.height)
+                var bestRegionIdx: Int?
+                var bestScore: CGFloat = 0
+
+                for (rIdx, region) in regions.enumerated() {
+                    let expanded = region.rect.insetBy(dx: -4, dy: -4)
+                    let inter = expanded.intersection(obs.rect)
+                    guard !inter.isNull else { continue }
+                    let overlap = (inter.width * inter.height) / obsArea
+                    let containsCenter = expanded.contains(obsCenter)
+                    guard overlap >= 0.40 || containsCenter else { continue }
+                    let bonus: CGFloat = region.isBubble ? 0.15 : 0.0
+                    let score = overlap + (containsCenter ? 0.25 : 0.0) + bonus
+                    if score > bestScore {
+                        bestScore = score
+                        bestRegionIdx = rIdx
+                    }
+                }
+
+                if let rIdx = bestRegionIdx {
+                    regionMembers[rIdx].append(obs)
+                    assignedIndices.insert(idx)
+                }
+            }
+
+            // Fallback: if the AI detector found a text/bubble box where full-page Vision OCR missed text
+            // (e.g. small or stylized text), run a tight cropped Vision OCR pass inside that region.
+            let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
+            for (rIdx, region) in regions.enumerated() where regionMembers[rIdx].isEmpty {
+                let cropRect = region.rect.insetBy(dx: -8, dy: -8).intersection(imgBounds).integral
+                guard cropRect.width >= 16, cropRect.height >= 16,
+                      let subCg = cgImage.cropping(to: cropRect) else {
+                    continue
+                }
+                let subReq = VNRecognizeTextRequest()
+                subReq.recognitionLevel = .accurate
+                subReq.automaticallyDetectsLanguage = true
+                subReq.recognitionLanguages = ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"]
+                subReq.usesLanguageCorrection = false
+                subReq.minimumTextHeight = 0.08
+                let subHandler = VNImageRequestHandler(cgImage: subCg, orientation: .up, options: [:])
+                try? subHandler.perform([subReq])
+                guard let subObs = subReq.results, !subObs.isEmpty else { continue }
+                for obs in subObs {
+                    guard let candidate = obs.topCandidates(1).first else { continue }
+                    let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, candidate.confidence >= 0.12 else { continue }
+                    let bb = obs.boundingBox
+                    let mappedRect = CGRect(
+                        x: cropRect.minX + bb.minX * cropRect.width,
+                        y: cropRect.minY + (1.0 - bb.maxY) * cropRect.height,
+                        width: bb.width * cropRect.width,
+                        height: bb.height * cropRect.height
+                    )
+                    regionMembers[rIdx].append(RawObs(rect: mappedRect, text: trimmed))
+                }
+            }
+
+            for (rIdx, members) in regionMembers.enumerated() where !members.isEmpty {
+                let unionBox = members.reduce(CGRect.null) { $0.union($1.rect) }
+                let reg = regions[rIdx]
+                builtGroups.append(
+                    CandidateGroup(
+                        box: unionBox,
+                        bubbleBox: reg.isBubble ? reg.rect : nil,
+                        members: members
+                    )
+                )
+            }
+        }
+
+        // Proximity grouping fallback for any OCR lines outside ONNX detector regions (or when vision-only).
+        let remaining = rawList.enumerated().compactMap { assignedIndices.contains($0.offset) ? nil : $0.element }
+        if !remaining.isEmpty {
+            let n = remaining.count
+            var parent = Array(0..<n)
+
+            func find(_ x: Int) -> Int {
+                var v = x
+                while parent[v] != v {
+                    parent[v] = parent[parent[v]]
+                    v = parent[v]
+                }
+                return v
+            }
+
+            func union(_ a: Int, _ b: Int) {
+                let ra = find(a)
+                let rb = find(b)
+                if ra != rb { parent[rb] = ra }
+            }
+
+            for i in 0..<n {
+                for j in (i + 1)..<n {
+                    let r1 = remaining[i].rect
+                    let r2 = remaining[j].rect
+                    let refUnit = max(min(r1.height, r1.width), min(r2.height, r2.width), 18)
+                    let gapX = max(refUnit * 1.25, imgW * 0.028)
+                    let gapY = max(refUnit * 1.05, imgH * 0.020)
+
+                    if r1.insetBy(dx: -gapX, dy: -gapY).intersects(r2) {
+                        let merged = r1.union(r2)
+                        if merged.width < imgW * 0.70 && merged.height < imgH * 0.42 {
+                            union(i, j)
+                        }
+                    }
+                }
+            }
+
+            var proxGroups: [Int: [RawObs]] = [:]
+            for i in 0..<n {
+                proxGroups[find(i), default: []].append(remaining[i])
+            }
+            for (_, members) in proxGroups {
+                let unionBox = members.reduce(CGRect.null) { $0.union($1.rect) }
+                builtGroups.append(CandidateGroup(box: unionBox, bubbleBox: nil, members: members))
+            }
+        }
+
+        let sortedGroups = builtGroups.sorted { g1, g2 in
+            if abs(g1.box.minY - g2.box.minY) > 40 {
+                return g1.box.minY < g2.box.minY
+            }
+            return verticalMangaText ? (g1.box.maxX > g2.box.maxX) : (g1.box.minX < g2.box.minX)
+        }
+
+        let clusters = sortedGroups.enumerated().map { clusterIdx, grp -> TextCluster in
+            let info = orderedText(from: grp.members)
+            return TextCluster(
+                id: clusterIdx,
+                box: grp.box,
+                text: info.joined,
+                isVertical: info.avgVertical,
+                bubbleBox: grp.bubbleBox
             )
         }
 
-        return clusters
+        return (clusters, detResult?.strokeMask)
     }
 
-    private func eraseAndOverlayText(
+    func eraseAndOverlayText(
         cgImage: CGImage,
         clusters: [TextCluster],
         translations: [Int: String],
         inpaintModelId: String,
+        strokeMask: [UInt8]?,
         preferredPtSize: Double,
         fontName: String
     ) -> UIImage? {
@@ -350,7 +470,7 @@ final class MangaVisionInpainter {
 
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        // Step 1: Inpaint pixels directly in pixelBuffer (uniform bubble fill OR stroke-masked diffusion)
+        // Step 1: Route uniform bubbles to fast crisp CG fill; complex art to selected neural/diffusion inpainter
         var bubbleAnalyses: [Int: BgAnalysis] = [:]
         for cluster in clusters {
             let viText = (translations[cluster.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -359,39 +479,53 @@ final class MangaVisionInpainter {
             let analysis = Self.analyzePerimeter(buffer: pixelBuffer, imgW: width, imgH: height, box: cluster.box)
             bubbleAnalyses[cluster.id] = analysis
 
-            var handledByMigan = false
-            if inpaintModelId == "migan-coreml" {
-                let avgLum = analysis.samples.isEmpty
-                    ? Int(analysis.luminance * 255)
-                    : analysis.samples.map(\.lum).reduce(0, +) / analysis.samples.count
-                let simpleSamples = analysis.samples.map { (r: $0.r, g: $0.g, b: $0.b) }
-                handledByMigan = MIGANCoreMLInpainter.shared.inpaintRegion(
+            if analysis.isUniformBubble {
+                Self.fillUniformBubble(
                     buffer: &pixelBuffer,
                     imgW: width,
                     imgH: height,
                     box: cluster.box,
-                    isUniformBubble: analysis.isUniformBubble,
-                    perimeterAvgLum: avgLum,
-                    perimeterSamples: simpleSamples
+                    bg: analysis.medianRgb
                 )
-            }
+            } else {
+                var handledByAiModel = false
+                let avgLum = analysis.samples.isEmpty
+                    ? Int(analysis.luminance * 255)
+                    : analysis.samples.map(\.lum).reduce(0, +) / analysis.samples.count
+                let simpleSamples = analysis.samples.map { (r: $0.r, g: $0.g, b: $0.b) }
 
-            if !handledByMigan {
-                if analysis.isUniformBubble {
-                    Self.fillUniformBubble(
+                if inpaintModelId == "aot-onnx" {
+                    handledByAiModel = AOTOnnxInpainter.shared.inpaintRegion(
                         buffer: &pixelBuffer,
                         imgW: width,
                         imgH: height,
                         box: cluster.box,
-                        bg: analysis.medianRgb
+                        isUniformBubble: false,
+                        perimeterAvgLum: avgLum,
+                        perimeterSamples: simpleSamples,
+                        externalStrokeMask: strokeMask
                     )
-                } else {
+                } else if inpaintModelId == "migan-coreml" {
+                    handledByAiModel = MIGANCoreMLInpainter.shared.inpaintRegion(
+                        buffer: &pixelBuffer,
+                        imgW: width,
+                        imgH: height,
+                        box: cluster.box,
+                        isUniformBubble: false,
+                        perimeterAvgLum: avgLum,
+                        perimeterSamples: simpleSamples,
+                        externalStrokeMask: strokeMask
+                    )
+                }
+
+                if !handledByAiModel {
                     Self.diffusionInpaintTextStrokes(
                         buffer: &pixelBuffer,
                         imgW: width,
                         imgH: height,
                         box: cluster.box,
-                        perimeterSamples: analysis.samples
+                        perimeterSamples: analysis.samples,
+                        externalStrokeMask: strokeMask
                     )
                 }
             }
@@ -423,32 +557,30 @@ final class MangaVisionInpainter {
         let imgSize = CGSize(width: width, height: height)
         let renderer = UIGraphicsImageRenderer(size: imgSize, format: rendererFormat)
 
-        return renderer.image { _ in
+        return renderer.image { rendererCtx in
             UIImage(cgImage: cleanedCgImage).draw(in: CGRect(origin: .zero, size: imgSize))
 
             let resolutionFactor = max(1.0, CGFloat(width) / 390.0)
-            let baseFontSize = CGFloat(preferredPtSize) * resolutionFactor
+            let baseFontSize = CGFloat(preferredPtSize) * resolutionFactor * 0.80
 
             for cluster in clusters {
                 let viText = (translations[cluster.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !viText.isEmpty, let analysis = bubbleAnalyses[cluster.id] else { continue }
 
-                var drawRect = cluster.box
-                if analysis.isUniformBubble && cluster.box.height > cluster.box.width * 1.15 && analysis.luminance > 0.65 {
-                    drawRect = Self.expandHorizontallyInsideBrightBubble(
-                        buffer: pixelBuffer,
-                        imgW: width,
-                        imgH: height,
-                        seedRect: cluster.box
-                    )
-                } else {
-                    drawRect = cluster.box.insetBy(dx: -6, dy: -4).intersection(CGRect(origin: .zero, size: imgSize))
-                }
+                let drawRect = Self.resolveSafeTextRect(
+                    buffer: pixelBuffer,
+                    imgW: width,
+                    imgH: height,
+                    cluster: cluster,
+                    analysis: analysis
+                )
 
                 Self.drawFittedVietnameseText(
+                    in: rendererCtx.cgContext,
                     text: viText,
                     in: drawRect,
                     preferredFontSize: baseFontSize,
+                    resolutionFactor: resolutionFactor,
                     fontName: fontName,
                     isUniformBubble: analysis.isUniformBubble,
                     isLightBackground: analysis.luminance > 0.52
@@ -577,7 +709,8 @@ final class MangaVisionInpainter {
         imgW: Int,
         imgH: Int,
         box: CGRect,
-        perimeterSamples: [RgbPixel]
+        perimeterSamples: [RgbPixel],
+        externalStrokeMask: [UInt8]? = nil
     ) {
         let pad = 4
         let minX = max(0, Int(box.minX) - pad)
@@ -594,6 +727,7 @@ final class MangaVisionInpainter {
         var rArr = [Float](repeating: 0, count: patchW * patchH)
         var gArr = [Float](repeating: 0, count: patchW * patchH)
         var bArr = [Float](repeating: 0, count: patchW * patchH)
+        let hasExternalMask = (externalStrokeMask?.count == imgW * imgH)
 
         // Precompute average perimeter luminance
         let avgPerimLum: Int = perimeterSamples.isEmpty
@@ -616,6 +750,11 @@ final class MangaVisionInpainter {
 
                 // Keep 2px outer border unmasked as diffusion boundary
                 if px < 2 || px >= patchW - 2 || py < 2 || py >= patchH - 2 {
+                    continue
+                }
+
+                if hasExternalMask, let ext = externalStrokeMask, ext[gy * imgW + gx] > 0 {
+                    mask[pIdx] = true
                     continue
                 }
 
@@ -727,45 +866,134 @@ final class MangaVisionInpainter {
         }
     }
 
-    private static func expandHorizontallyInsideBrightBubble(
+    /// Finds the safe padded rectangle inside a speech bubble (using 4-way uniform interior raycasting + optional RT-DETR contour)
+    /// or returns a tight centered box over erased SFX/artwork text so Vietnamese text stays centered and inside its frame across all models.
+    private static func resolveSafeTextRect(
         buffer: [UInt8],
         imgW: Int,
         imgH: Int,
-        seedRect: CGRect
+        cluster: TextCluster,
+        analysis: BgAnalysis
     ) -> CGRect {
-        let midY = max(0, min(imgH - 1, Int(seedRect.midY)))
-        let maxExpand = min(Int(seedRect.height * 0.45), imgW / 7)
+        let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
 
-        func isBright(_ x: Int, _ y: Int) -> Bool {
+        guard analysis.isUniformBubble else {
+            let dx = max(4, min(14, cluster.box.width * 0.08))
+            let dy = max(3, min(10, cluster.box.height * 0.06))
+            return cluster.box.insetBy(dx: -dx, dy: -dy).intersection(imgBounds)
+        }
+
+        let scanned = scanUniformBubbleInterior(
+            buffer: buffer,
+            imgW: imgW,
+            imgH: imgH,
+            seedRect: cluster.box,
+            bg: analysis.medianRgb
+        )
+
+        let rawInterior: CGRect
+        if let detBubble = cluster.bubbleBox {
+            let detClamped = detBubble.insetBy(dx: 4, dy: 4).intersection(imgBounds)
+            // Keep inside both detected oval contour and uniform pixel scan when valid
+            let combined = scanned.union(cluster.box).intersection(detClamped)
+            rawInterior = (combined.width >= 24 && combined.height >= 20) ? combined : detClamped
+        } else {
+            rawInterior = scanned
+        }
+
+        // Elliptical safe interior padding (~13% per side) avoids curved bubble border intersections
+        let hPad = max(5, rawInterior.width * 0.13)
+        let vPad = max(4, rawInterior.height * 0.13)
+        var safeRect = rawInterior.insetBy(dx: hPad, dy: vPad)
+
+        let minW = min(rawInterior.width - 4, max(28, cluster.box.width * 0.90))
+        let minH = min(rawInterior.height - 4, max(20, cluster.box.height * 0.85))
+        if safeRect.width < minW {
+            safeRect = CGRect(
+                x: rawInterior.midX - minW * 0.5,
+                y: safeRect.minY,
+                width: minW,
+                height: safeRect.height
+            )
+        }
+        if safeRect.height < minH {
+            safeRect = CGRect(
+                x: safeRect.minX,
+                y: rawInterior.midY - minH * 0.5,
+                width: safeRect.width,
+                height: minH
+            )
+        }
+        return safeRect.intersection(imgBounds)
+    }
+
+    private static func scanUniformBubbleInterior(
+        buffer: [UInt8],
+        imgW: Int,
+        imgH: Int,
+        seedRect: CGRect,
+        bg: RgbPixel
+    ) -> CGRect {
+        let maxW = max(Int(seedRect.width), imgW * 55 / 100)
+        let maxH = max(Int(seedRect.height), imgH * 32 / 100)
+
+        func matchesBg(_ x: Int, _ y: Int) -> Bool {
             let idx = (y * imgW + x) * 4
             guard idx + 2 < buffer.count else { return false }
-            let lum = (299 * Int(buffer[idx]) + 587 * Int(buffer[idx + 1]) + 114 * Int(buffer[idx + 2])) / 1000
-            return lum > 175
+            let diff = abs(Int(buffer[idx]) - bg.r) + abs(Int(buffer[idx + 1]) - bg.g) + abs(Int(buffer[idx + 2]) - bg.b)
+            return diff <= 58
         }
 
-        var leftX = Int(seedRect.minX)
+        let probeYs = [
+            max(0, min(imgH - 1, Int(seedRect.minY + seedRect.height * 0.35))),
+            max(0, min(imgH - 1, Int(seedRect.midY))),
+            max(0, min(imgH - 1, Int(seedRect.minY + seedRect.height * 0.65))),
+        ]
+        let midX = max(0, min(imgW - 1, Int(seedRect.midX)))
+
+        func castHorizontal(from startX: Int, step: Int, limit: Int) -> Int {
+            var bestStop = startX
+            for py in probeYs {
+                var x = startX
+                var s = 0
+                while x + step >= 2 && x + step < imgW - 2 && s < limit {
+                    if !matchesBg(x + step, py) { break }
+                    x += step
+                    s += 1
+                }
+                if step < 0 {
+                    bestStop = (py == probeYs.first) ? x : min(bestStop, x)
+                } else {
+                    bestStop = (py == probeYs.first) ? x : max(bestStop, x)
+                }
+            }
+            return bestStop
+        }
+
+        let leftX = min(Int(seedRect.minX), castHorizontal(from: Int(seedRect.minX), step: -1, limit: maxW / 2))
+        let rightX = max(Int(seedRect.maxX), castHorizontal(from: Int(seedRect.maxX), step: 1, limit: maxW / 2))
+
+        var topY = Int(seedRect.minY)
         var step = 0
-        while leftX > 4 && step < maxExpand {
-            if !isBright(leftX - 1, midY) { break }
-            leftX -= 1
+        while topY > 2 && step < maxH / 2 {
+            if !matchesBg(midX, topY - 1) { break }
+            topY -= 1
             step += 1
         }
 
-        var rightX = Int(seedRect.maxX)
+        var bottomY = Int(seedRect.maxY)
         step = 0
-        while rightX < imgW - 4 && step < maxExpand {
-            if !isBright(rightX + 1, midY) { break }
-            rightX += 1
+        while bottomY < imgH - 2 && step < maxH / 2 {
+            if !matchesBg(midX, bottomY + 1) { break }
+            bottomY += 1
             step += 1
         }
 
-        let safeLeft = min(Int(seedRect.minX), leftX + 4)
-        let safeRight = max(Int(seedRect.maxX), rightX - 4)
         return CGRect(
-            x: CGFloat(safeLeft),
-            y: seedRect.minY,
-            width: CGFloat(max(Int(seedRect.width), safeRight - safeLeft)),
-            height: seedRect.height
+            x: CGFloat(leftX),
+            y: CGFloat(topY),
+            width: CGFloat(max(Int(seedRect.width), rightX - leftX)),
+            height: CGFloat(max(Int(seedRect.height), bottomY - topY))
         )
     }
 
@@ -796,9 +1024,11 @@ final class MangaVisionInpainter {
     }
 
     private static func drawFittedVietnameseText(
+        in cgContext: CGContext,
         text: String,
         in rect: CGRect,
         preferredFontSize: CGFloat,
+        resolutionFactor: CGFloat,
         fontName: String,
         isUniformBubble: Bool,
         isLightBackground: Bool
@@ -808,7 +1038,7 @@ final class MangaVisionInpainter {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineHeightMultiple = 1.06
+        paragraph.lineHeightMultiple = 1.04
 
         let fillColor: UIColor
         let outlineColor: UIColor?
@@ -822,41 +1052,63 @@ final class MangaVisionInpainter {
             outlineColor = UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 0.96)
         }
 
-        let minFontSize: CGFloat = 11.0
-        var fontSize = max(minFontSize, min(preferredFontSize * 1.15, rect.height * 0.72))
+        let words = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        let minFontSize = max(8.5, 6.0 * resolutionFactor)
+        let maxFontSize = max(minFontSize, min(preferredFontSize, min(rect.height * 0.70, rect.width * 0.50)))
+        let maxAllowedW = rect.width * 0.96
+        let maxAllowedH = rect.height * 0.92
 
-        var chosenFont = resolveFont(named: fontName, size: fontSize)
-        var chosenBounds = CGRect.zero
-
-        while fontSize >= minFontSize {
-            let font = resolveFont(named: fontName, size: fontSize)
-            let measureAttr = NSAttributedString(
+        func measure(at fs: CGFloat) -> (font: UIFont, bounds: CGRect, fits: Bool) {
+            let font = resolveFont(named: fontName, size: fs)
+            let longestWordFits = words.allSatisfy { w in
+                (w as NSString).size(withAttributes: [.font: font]).width <= maxAllowedW
+            }
+            let attr = NSAttributedString(
                 string: text,
                 attributes: [
                     .font: font,
                     .paragraphStyle: paragraph,
                 ]
             )
-            let bounds = measureAttr.boundingRect(
-                with: CGSize(width: rect.width, height: CGFloat.greatestFiniteMagnitude),
+            let bounds = attr.boundingRect(
+                with: CGSize(width: maxAllowedW, height: CGFloat.greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 context: nil
             )
-            chosenFont = font
-            chosenBounds = bounds
-            if bounds.height <= rect.height * 1.08 {
-                break
-            }
-            fontSize -= 1.0
+            let fits = longestWordFits && bounds.width <= maxAllowedW && bounds.height <= maxAllowedH
+            return (font, bounds, fits)
         }
 
+        // Binary search exact font size (0.5px precision) so text never overflows horizontally or vertically
+        var lo = minFontSize
+        var hi = maxFontSize
+        var best = measure(at: minFontSize)
+        if best.fits {
+            for _ in 0..<10 {
+                let mid = (lo + hi) * 0.5
+                let probe = measure(at: mid)
+                if probe.fits {
+                    best = probe
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+                if hi - lo < 0.5 { break }
+            }
+        }
+
+        let chosenFont = best.font
+        let chosenBounds = best.bounds
         let verticalOffset = max(0, (rect.height - chosenBounds.height) * 0.5)
         let targetRect = CGRect(
             x: rect.minX,
             y: rect.minY + verticalOffset,
             width: rect.width,
-            height: max(chosenBounds.height + 4, rect.height - verticalOffset)
+            height: min(rect.height - verticalOffset + 2, ceil(chosenBounds.height) + 4)
         )
+
+        cgContext.saveGState()
+        cgContext.clip(to: rect.insetBy(dx: -2, dy: -2))
 
         if let outlineColor = outlineColor {
             let strokeAttr = NSAttributedString(
@@ -865,7 +1117,7 @@ final class MangaVisionInpainter {
                     .font: chosenFont,
                     .paragraphStyle: paragraph,
                     .strokeColor: outlineColor,
-                    .strokeWidth: 7.5,
+                    .strokeWidth: 4.5,
                 ]
             )
             strokeAttr.draw(with: targetRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
@@ -880,5 +1132,6 @@ final class MangaVisionInpainter {
             ]
         )
         fillAttr.draw(with: targetRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        cgContext.restoreGState()
     }
 }

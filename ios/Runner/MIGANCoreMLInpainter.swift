@@ -12,33 +12,9 @@ final class MIGANCoreMLInpainter {
     private init() {}
 
     private let modelSize = 512
-    private var cachedModel: MLModel?
-    private let modelLock = NSLock()
 
     var isAvailable: Bool {
-        return loadModel() != nil
-    }
-
-    private func loadModel() -> MLModel? {
-        modelLock.lock()
-        defer { modelLock.unlock() }
-        if let m = cachedModel { return m }
-
-        guard let compiledUrl = Bundle.main.url(forResource: "MIGAN", withExtension: "mlmodelc") else {
-            NSLog("MIGAN.mlmodelc not found in app bundle.")
-            return nil
-        }
-
-        let config = MLModelConfiguration()
-        config.computeUnits = .all
-        do {
-            let model = try MLModel(contentsOf: compiledUrl, configuration: config)
-            cachedModel = model
-            return model
-        } catch {
-            NSLog("Failed to load MIGAN CoreML model: \(error.localizedDescription)")
-            return nil
-        }
+        return CoreMLModelHub.isAvailable(resourceName: "MIGAN")
     }
 
     /// Returns true if MI-GAN successfully inpainted the region into `buffer`.
@@ -49,108 +25,32 @@ final class MIGANCoreMLInpainter {
         box: CGRect,
         isUniformBubble: Bool,
         perimeterAvgLum: Int,
-        perimeterSamples: [(r: Int, g: Int, b: Int)]
+        perimeterSamples: [(r: Int, g: Int, b: Int)],
+        externalStrokeMask: [UInt8]? = nil
     ) -> Bool {
-        guard let model = loadModel() else { return false }
-
-        // 1. Determine square crop centered on `box` with rich surrounding context
-        let pad = 6
-        let holeMinX = max(2, Int(box.minX) - pad)
-        let holeMaxX = min(imgW - 3, Int(box.maxX) + pad)
-        let holeMinY = max(2, Int(box.minY) - pad)
-        let holeMaxY = min(imgH - 3, Int(box.maxY) + pad)
-        let holeW = holeMaxX - holeMinX + 1
-        let holeH = holeMaxY - holeMinY + 1
-        guard holeW > 4, holeH > 4 else { return false }
-
-        let desiredSide = max(modelSize, Int(Double(max(holeW, holeH)) * 1.6))
-        let side = min(desiredSide, max(imgW, imgH))
-        let actualCropW = min(imgW, side)
-        let actualCropH = min(imgH, side)
-
-        let centerX = (holeMinX + holeMaxX) / 2
-        let centerY = (holeMinY + holeMaxY) / 2
-        var cropX = centerX - actualCropW / 2
-        var cropY = centerY - actualCropH / 2
-        cropX = max(0, min(imgW - actualCropW, cropX))
-        cropY = max(0, min(imgH - actualCropH, cropY))
-
-        // 2. Build full-crop binary erase mask (true = erase/inpaint, false = keep original)
-        var eraseMaskCrop = [Bool](repeating: false, count: actualCropW * actualCropH)
-        let localHoleMinX = holeMinX - cropX
-        let localHoleMaxX = holeMaxX - cropX
-        let localHoleMinY = holeMinY - cropY
-        let localHoleMaxY = holeMaxY - cropY
-
-        if isUniformBubble {
-            // Inside a uniform speech bubble: erase the entire tight text rectangle (protecting black outer edges)
-            for ly in localHoleMinY...localHoleMaxY {
-                for lx in localHoleMinX...localHoleMaxX {
-                    let gx = cropX + lx
-                    let gy = cropY + ly
-                    let idx = (gy * imgW + gx) * 4
-                    let lum = (299 * Int(buffer[idx]) + 587 * Int(buffer[idx + 1]) + 114 * Int(buffer[idx + 2])) / 1000
-                    if perimeterAvgLum > 180 && lum < 55 &&
-                        (lx <= localHoleMinX + 2 || lx >= localHoleMaxX - 2 || ly <= localHoleMinY + 2 || ly >= localHoleMaxY - 2) {
-                        continue
-                    }
-                    eraseMaskCrop[ly * actualCropW + lx] = true
-                }
-            }
-        } else {
-            // Over textured artwork/ocean waves: erase ONLY text strokes + 3px dilation
-            var rawStrokeMask = [Bool](repeating: false, count: actualCropW * actualCropH)
-            for ly in localHoleMinY...localHoleMaxY {
-                for lx in localHoleMinX...localHoleMaxX {
-                    let gx = cropX + lx
-                    let gy = cropY + ly
-                    let idx = (gy * imgW + gx) * 4
-                    let r = Int(buffer[idx])
-                    let g = Int(buffer[idx + 1])
-                    let b = Int(buffer[idx + 2])
-
-                    var minPerimDist = 999
-                    for s in perimeterSamples {
-                        let d = abs(r - s.r) + abs(g - s.g) + abs(b - s.b)
-                        if d < minPerimDist {
-                            minPerimDist = d
-                            if d < 18 { break }
-                        }
-                    }
-
-                    let lum = (299 * r + 587 * g + 114 * b) / 1000
-                    let isForeign = minPerimDist > 52
-                    let isWhiteText = perimeterAvgLum < 150 && lum > 226
-                    let isDarkText = perimeterAvgLum > 165 && lum < 75
-                    if isForeign || isWhiteText || isDarkText {
-                        rawStrokeMask[ly * actualCropW + lx] = true
-                    }
-                }
-            }
-
-            // Dilate 3px so text outlines and shadows are cleanly covered
-            let dilate = 3
-            for ly in max(1, localHoleMinY)...min(actualCropH - 2, localHoleMaxY) {
-                for lx in max(1, localHoleMinX)...min(actualCropW - 2, localHoleMaxX) {
-                    if rawStrokeMask[ly * actualCropW + lx] {
-                        let y0 = max(0, ly - dilate)
-                        let y1 = min(actualCropH - 1, ly + dilate)
-                        let x0 = max(0, lx - dilate)
-                        let x1 = min(actualCropW - 1, lx + dilate)
-                        for dy in y0...y1 {
-                            for dx in x0...x1 {
-                                eraseMaskCrop[dy * actualCropW + dx] = true
-                            }
-                        }
-                    }
-                }
-            }
+        guard let model = CoreMLModelHub.model(forResource: "MIGAN"),
+              let ctx = MangaMaskHelper.buildCropAndMask(
+                  buffer: buffer,
+                  imgW: imgW,
+                  imgH: imgH,
+                  box: box,
+                  minCropSide: modelSize,
+                  isUniformBubble: isUniformBubble,
+                  perimeterAvgLum: perimeterAvgLum,
+                  perimeterSamples: perimeterSamples,
+                  externalStrokeMask: externalStrokeMask
+              ) else {
+            return false
         }
 
-        // Verify there is at least some pixel to erase
-        if !eraseMaskCrop.contains(true) {
+        if !ctx.eraseMaskCrop.contains(true) {
             return true
         }
+
+        let actualCropW = ctx.actualCropW
+        let actualCropH = ctx.actualCropH
+        let cropX = ctx.cropX
+        let cropY = ctx.cropY
 
         // 3. Resize crop & mask to 512x512 and populate MLMultiArray [1, 4, 512, 512]
         guard let inputArray = try? MLMultiArray(shape: [1, 4, NSNumber(value: modelSize), NSNumber(value: modelSize)], dataType: .float32) else {
@@ -177,7 +77,7 @@ final class MIGANCoreMLInpainter {
                 let g = Float(buffer[bIdx + 1])
                 let b = Float(buffer[bIdx + 2])
 
-                let isErased = eraseMaskCrop[sy * actualCropW + sx]
+                let isErased = ctx.eraseMaskCrop[sy * actualCropW + sx]
                 let mask01: Float = isErased ? 0.0 : 1.0
 
                 let baseOffset = my * sY + mx * sX
@@ -200,30 +100,7 @@ final class MIGANCoreMLInpainter {
         let oX = outArray.strides[3].intValue
 
         // Create soft feathered alpha mask on the crop (0.0 = original, 1.0 = MI-GAN)
-        var alpha = [Float](repeating: 0.0, count: actualCropW * actualCropH)
-        for i in 0..<eraseMaskCrop.count {
-            alpha[i] = eraseMaskCrop[i] ? 1.0 : 0.0
-        }
-        // Simple 2-pass 3x3 box feather on alpha around masked edge for seamless composite
-        var tempAlpha = alpha
-        for _ in 0..<2 {
-            for ly in max(1, localHoleMinY - 2)...min(actualCropH - 2, localHoleMaxY + 2) {
-                for lx in max(1, localHoleMinX - 2)...min(actualCropW - 2, localHoleMaxX + 2) {
-                    if eraseMaskCrop[ly * actualCropW + lx] {
-                        tempAlpha[ly * actualCropW + lx] = 1.0
-                        continue
-                    }
-                    var sum: Float = 0
-                    for dy in -1...1 {
-                        for dx in -1...1 {
-                            sum += alpha[(ly + dy) * actualCropW + (lx + dx)]
-                        }
-                    }
-                    tempAlpha[ly * actualCropW + lx] = sum / 9.0
-                }
-            }
-            alpha = tempAlpha
-        }
+        let alpha = MangaMaskHelper.featherAlpha(context: ctx)
 
         // 5. Bilinear sample MI-GAN 512x512 RGB output back onto crop & composite masked pixels
         let invScaleX = Float(modelSize - 1) / Float(max(1, actualCropW - 1))
@@ -239,10 +116,10 @@ final class MIGANCoreMLInpainter {
             return ptr[offset]
         }
 
-        let yStart = max(0, localHoleMinY - 2)
-        let yEnd = min(actualCropH - 1, localHoleMaxY + 2)
-        let xStart = max(0, localHoleMinX - 2)
-        let xEnd = min(actualCropW - 1, localHoleMaxX + 2)
+        let yStart = max(0, ctx.localHoleMinY - 2)
+        let yEnd = min(actualCropH - 1, ctx.localHoleMaxY + 2)
+        let xStart = max(0, ctx.localHoleMinX - 2)
+        let xEnd = min(actualCropW - 1, ctx.localHoleMaxX + 2)
 
         for ly in yStart...yEnd {
             let fy = Float(ly) * invScaleY

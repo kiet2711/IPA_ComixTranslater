@@ -4,54 +4,34 @@ import Foundation
 /// for blocking ads, popunders, and redirect trackers directly inside WKWebView.
 enum AdBlockRules {
 
+    /// Loads the full EasyList Safari Content Blocker JSON (~45,000 network rules) from app bundle,
+    /// falling back to the inline curated list if the bundle resource is missing.
+    static func loadEasyListNetworkJson() -> String {
+        if let url = Bundle.main.url(forResource: "easylist_ios", withExtension: "json"),
+           let text = try? String(contentsOf: url, encoding: .utf8),
+           !text.isEmpty {
+            return text
+        }
+        return easyListJson
+    }
+
+    /// Loads bundled EasyList cosmetic CSS selector hiding rules (`css-display-none`).
+    static func loadEasyListCosmeticJson() -> String? {
+        guard let url = Bundle.main.url(forResource: "easylist_cosmetic_ios", withExtension: "json"),
+              let text = try? String(contentsOf: url, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
     /// Core EasyList + Privacy network rules compiled via WKContentRuleListStore.
     /// Uses ASCII-only Safari Content Blocker regex syntax.
     static let easyListJson: String = """
     [
       {
         "trigger": {
-          "url-filter": ".*",
-          "if-domain": [
-            "*doubleclick.net",
-            "*googlesyndication.com",
-            "*googleadservices.com",
-            "*adservice.google.com",
-            "*adnxs.com",
-            "*rubiconproject.com",
-            "*pubmatic.com",
-            "*openx.net",
-            "*criteo.com",
-            "*criteo.net",
-            "*taboola.com",
-            "*outbrain.com",
-            "*mgid.com",
-            "*adskeeper.co.uk",
-            "*adskeeper.com",
-            "*revcontent.com",
-            "*exoclick.com",
-            "*exosrv.com",
-            "*realsrv.com",
-            "*trafficjunky.net",
-            "*juicyads.com",
-            "*popads.net",
-            "*popcash.net",
-            "*propellerads.com",
-            "*propu.sh",
-            "*onclickads.net",
-            "*adsterra.com",
-            "*highperformanceformat.com",
-            "*profitabledisplaycontent.com",
-            "*effectivegatecpm.com",
-            "*acscdn.com",
-            "*a-ads.com",
-            "*hilltopads.net",
-            "*tsyndicate.com",
-            "*magsrv.com",
-            "*scorecardresearch.com",
-            "*quantserve.com",
-            "*hotjar.com",
-            "*mc.yandex.ru"
-          ]
+          "url-filter": "^https?://([^/]+\\\\.)?(doubleclick\\\\.net|googlesyndication\\\\.com|googleadservices\\\\.com|adservice\\\\.google\\\\.com|adnxs\\\\.com|rubiconproject\\\\.com|pubmatic\\\\.com|openx\\\\.net|criteo\\\\.com|criteo\\\\.net|taboola\\\\.com|outbrain\\\\.com|mgid\\\\.com|adskeeper\\\\.co\\\\.uk|adskeeper\\\\.com|revcontent\\\\.com|exoclick\\\\.com|exosrv\\\\.com|realsrv\\\\.com|trafficjunky\\\\.net|juicyads\\\\.com|popads\\\\.net|popcash\\\\.net|propellerads\\\\.com|propu\\\\.sh|onclickads\\\\.net|adsterra\\\\.com|highperformanceformat\\\\.com|profitabledisplaycontent\\\\.com|effectivegatecpm\\\\.com|acscdn\\\\.com|a-ads\\\\.com|hilltopads\\\\.net|tsyndicate\\\\.com|magsrv\\\\.com|scorecardresearch\\\\.com|quantserve\\\\.com|hotjar\\\\.com|mc\\\\.yandex\\\\.ru)[/?#:&=]"
         },
         "action": { "type": "block" }
       },

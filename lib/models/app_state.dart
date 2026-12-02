@@ -60,6 +60,44 @@ enum TranslationModel {
   final String badge;
 }
 
+enum DetectorStrategy {
+  visionOnly(
+    id: 'vision-only',
+    title: 'Chỉ dùng Apple Vision',
+    subtitle: 'Tích hợp sẵn iOS 18+ • Apple Vision tự gom cụm & đọc chữ nhanh.',
+    isImplemented: true,
+    badge: 'Mặc định',
+  ),
+  bubbleDetector(
+    id: 'bubble-detector',
+    title: '+ Comic Text & Bubble Detector',
+    subtitle: 'ONNX Apache-2.0 (~11 MB) • Khoanh bóng thoại chuẩn, gửi Apple Vision đọc chữ.',
+    isImplemented: true,
+    badge: 'Khung 11MB',
+  ),
+  comicTextDetector(
+    id: 'comic-text-detector',
+    title: '+ Comic Text Detector',
+    subtitle: 'CoreML GPL-3.0 (~16 MB) • Tạo mask nét chữ xoá SFX + gửi Apple Vision đọc chữ.',
+    isImplemented: true,
+    badge: 'Mask 16MB',
+  );
+
+  const DetectorStrategy({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.isImplemented,
+    required this.badge,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final bool isImplemented;
+  final String badge;
+}
+
 enum InpaintStrategy {
   coreGraphicsSmartFill(
     id: 'coregraphics-smart',
@@ -74,6 +112,13 @@ enum InpaintStrategy {
     subtitle: 'Model AI trên iPhone (~13 MB) • Tái tạo nền tranh & sóng biển tự nhiên.',
     isImplemented: true,
     badge: 'AI 13MB',
+  ),
+  aotOnnx(
+    id: 'aot-onnx',
+    title: 'AOT Inpainting',
+    subtitle: 'CoreML MIT (~5.6 MB) • Tái tạo nền phức tạp bằng Neural Engine trên iPhone.',
+    isImplemented: true,
+    badge: 'AI 6MB',
   ),
   lamaCoreMl(
     id: 'lama-coreml',
@@ -140,6 +185,7 @@ class AdBlockListOption {
 class AppSettingsState extends ChangeNotifier {
   TranslationModel selectedModel = TranslationModel.gemini35FlashLite;
   InpaintStrategy inpaintStrategy = InpaintStrategy.coreGraphicsSmartFill;
+  DetectorStrategy detectorStrategy = DetectorStrategy.visionOnly;
 
   // Apple Vision OCR (iOS 18+)
   bool useAppleVisionOcr = true;
@@ -159,9 +205,9 @@ class AppSettingsState extends ChangeNotifier {
   final List<AdBlockListOption> adBlockLists = [
     AdBlockListOption(
       id: 'easylist',
-      title: 'EasyList + EasyPrivacy (iOS JSON)',
-      subtitle: 'Biên dịch trực tiếp sang WKContentRuleListStore của WebKit',
-      ruleCount: 'Domain QC phổ biến',
+      title: 'EasyList (iOS JSON)',
+      subtitle: 'Bộ lọc 45.000 luật mạng CC BY-SA 3.0 biên dịch vào Safari WebKit',
+      ruleCount: '45.000 luật',
       enabled: true,
     ),
     AdBlockListOption(
@@ -209,6 +255,13 @@ class AppSettingsState extends ChangeNotifier {
           break;
         }
       }
+      final detectorId = map['detectorModelId'] as String?;
+      for (final det in DetectorStrategy.values) {
+        if (det.id == detectorId && det.isImplemented) {
+          detectorStrategy = det;
+          break;
+        }
+      }
       translationStyle = (map['translationStyle'] as String?) ?? translationStyle;
       translatedFontSize =
           (map['translatedFontSize'] as num?)?.toDouble() ?? translatedFontSize;
@@ -247,6 +300,7 @@ class AppSettingsState extends ChangeNotifier {
     return {
       'selectedModelId': selectedModel.id,
       'inpaintModelId': inpaintStrategy.id,
+      'detectorModelId': detectorStrategy.id,
       'translationStyle': translationStyle,
       'translatedFontSize': translatedFontSize,
       'translatedFontName': translatedFontName,
@@ -313,6 +367,12 @@ class AppSettingsState extends ChangeNotifier {
 
   void setFilterSmallIconsAndBanners(bool value) {
     filterSmallIconsAndBanners = value;
+    _persist();
+  }
+
+  void setDetectorStrategy(DetectorStrategy strategy) {
+    if (!strategy.isImplemented) return;
+    detectorStrategy = strategy;
     _persist();
   }
 

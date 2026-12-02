@@ -20,18 +20,35 @@ void main() {
 
     expect(find.text('Gemini API Key'), findsOneWidget);
     expect(find.text('Chọn Model dịch'), findsOneWidget);
-    expect(find.text('Chọn Model xoá nền'), findsOneWidget);
+    expect(find.text('Tách khung & nét chữ (OCR: Apple Vision)'), findsOneWidget);
     expect(find.text('Gemini 3.5 Flash-Lite'), findsOneWidget);
     expect(find.text('Gemini 3.1 Flash-Lite'), findsOneWidget);
     expect(find.text('Gemma 4 26B'), findsOneWidget);
     expect(find.text('Gemma 4 31B'), findsOneWidget);
     expect(find.text('Grok API'), findsOneWidget);
-    expect(find.text('CoreImage / CoreGraphics'), findsOneWidget);
-    expect(find.text('MI-GAN CoreML'), findsOneWidget);
-    expect(find.text('AI 13MB'), findsOneWidget);
+    expect(find.text('Chỉ dùng Apple Vision'), findsOneWidget);
+    expect(find.text('+ Comic Text & Bubble Detector'), findsOneWidget);
+    expect(find.text('+ Comic Text Detector'), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.text('Font chữ'),
+      find.text('Chọn Model xoá nền'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('Chọn Model xoá nền'), findsOneWidget);
+    expect(find.text('CoreImage / CoreGraphics'), findsOneWidget);
+    expect(find.text('MI-GAN CoreML'), findsOneWidget);
+    expect(find.text('AOT Inpainting'), findsOneWidget);
+    expect(find.text('AI 13MB'), findsOneWidget);
+    expect(find.text('AI 6MB'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Giấy phép mã nguồn mở'),
       200,
       scrollable: find
           .descendant(
@@ -41,6 +58,17 @@ void main() {
           .first,
     );
     expect(find.text('Font chữ'), findsOneWidget);
+    expect(find.text('Giấy phép mã nguồn mở'), findsOneWidget);
+
+    // Open Licenses bottom sheet and verify open-source credits
+    await tester.tap(find.text('Giấy phép mã nguồn mở'));
+    await tester.pumpAndSettle();
+    expect(find.text('Giấy phép'), findsOneWidget);
+    expect(find.text('Apache-2.0'), findsOneWidget);
+    expect(find.text('GPL-3.0'), findsOneWidget);
+    expect(find.text('CC BY-SA 3.0'), findsOneWidget);
+    await tester.tap(find.byIcon(CupertinoIcons.xmark_circle_fill).last);
+    await tester.pumpAndSettle();
 
     // Switch to Bookmarks tab and open MangaDex
     await tester.tap(find.text('Dấu trang'));

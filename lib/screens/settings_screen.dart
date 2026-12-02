@@ -92,6 +92,99 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onConfigSynced?.call();
   }
 
+  void _showLicensesSheet() {
+    const licenses = [
+      (name: 'Comic Text And Bubble Detector', license: 'Apache-2.0'),
+      (name: 'Comic Text Detector', license: 'GPL-3.0'),
+      (name: 'AOT Inpainting', license: 'MIT'),
+      (name: 'MI-GAN', license: 'MIT'),
+      (name: 'ONNX Runtime', license: 'MIT'),
+      (name: 'EasyList', license: 'CC BY-SA 3.0'),
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF141824),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: Colors.white24,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Giấy phép',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(CupertinoIcons.xmark_circle_fill,
+                        color: Colors.white38, size: 24),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (int i = 0; i < licenses.length; i++) ...[
+                if (i > 0) const Divider(color: Colors.white10, height: 1),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          licenses[i].name,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        licenses[i].license,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              const Text(
+                'OCR chữ trên ảnh sử dụng Apple Vision OCR tích hợp sẵn iOS 18+.',
+                style: TextStyle(color: Colors.white38, fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = widget.settings;
@@ -215,56 +308,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 // 2. Model dịch
                 const _SectionLabel('Chọn Model dịch'),
                 const SizedBox(height: 8),
-                _CardBox(
-                  child: Column(
-                    children: [
-                      for (int i = 0; i < TranslationModel.values.length; i++) ...[
-                        if (i > 0)
-                          const Divider(color: Colors.white10, height: 1),
-                        _OptionRow(
-                          title: TranslationModel.values[i].name,
-                          badge: TranslationModel.values[i].badge,
-                          selected:
-                              settings.selectedModel == TranslationModel.values[i],
-                          enabled: TranslationModel.values[i].isImplemented,
-                          onTap: () {
-                            settings.setTranslationModel(
-                              TranslationModel.values[i],
-                            );
-                            widget.onConfigSynced?.call();
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
+                _SelectionCard<TranslationModel>(
+                  items: TranslationModel.values,
+                  selected: settings.selectedModel,
+                  titleOf: (m) => m.name,
+                  badgeOf: (m) => m.badge,
+                  enabledOf: (m) => m.isImplemented,
+                  onSelect: (m) {
+                    settings.setTranslationModel(m);
+                    widget.onConfigSynced?.call();
+                  },
                 ),
                 const SizedBox(height: 18),
 
-                // 3. Model xoá nền
+                // 3. Tách khung & mask hỗ trợ (OCR luôn dùng Apple Vision)
+                const _SectionLabel('Tách khung & nét chữ (OCR: Apple Vision)'),
+                const SizedBox(height: 8),
+                _SelectionCard<DetectorStrategy>(
+                  items: DetectorStrategy.values,
+                  selected: settings.detectorStrategy,
+                  titleOf: (d) => d.title,
+                  badgeOf: (d) => d.badge,
+                  enabledOf: (d) => d.isImplemented,
+                  onSelect: (d) {
+                    settings.setDetectorStrategy(d);
+                    widget.onConfigSynced?.call();
+                  },
+                ),
+                const SizedBox(height: 18),
+
+                // 4. Model xoá nền
                 const _SectionLabel('Chọn Model xoá nền'),
                 const SizedBox(height: 8),
-                _CardBox(
-                  child: Column(
-                    children: [
-                      for (int i = 0; i < InpaintStrategy.values.length; i++) ...[
-                        if (i > 0)
-                          const Divider(color: Colors.white10, height: 1),
-                        _OptionRow(
-                          title: InpaintStrategy.values[i].title,
-                          badge: InpaintStrategy.values[i].badge,
-                          selected: settings.inpaintStrategy ==
-                              InpaintStrategy.values[i],
-                          enabled: InpaintStrategy.values[i].isImplemented,
-                          onTap: () {
-                            settings.setInpaintStrategy(
-                              InpaintStrategy.values[i],
-                            );
-                            widget.onConfigSynced?.call();
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
+                _SelectionCard<InpaintStrategy>(
+                  items: InpaintStrategy.values,
+                  selected: settings.inpaintStrategy,
+                  titleOf: (inp) => inp.title,
+                  badgeOf: (inp) => inp.badge,
+                  enabledOf: (inp) => inp.isImplemented,
+                  onSelect: (inp) {
+                    settings.setInpaintStrategy(inp);
+                    widget.onConfigSynced?.call();
+                  },
                 ),
                 const SizedBox(height: 18),
 
@@ -376,6 +461,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 18),
+
+                // 5. Giấy phép mã nguồn mở
+                _CardBox(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: _showLicensesSheet,
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 14,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            CupertinoIcons.doc_text,
+                            color: Color(0xFFA5B4FC),
+                            size: 18,
+                          ),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Giấy phép mã nguồn mở',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            CupertinoIcons.chevron_right,
+                            color: Colors.white38,
+                            size: 16,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -419,6 +544,44 @@ class _CardBox extends StatelessWidget {
         border: Border.all(color: Colors.white10),
       ),
       child: child,
+    );
+  }
+}
+
+class _SelectionCard<T> extends StatelessWidget {
+  const _SelectionCard({
+    required this.items,
+    required this.selected,
+    required this.titleOf,
+    required this.badgeOf,
+    required this.enabledOf,
+    required this.onSelect,
+  });
+
+  final List<T> items;
+  final T selected;
+  final String Function(T) titleOf;
+  final String Function(T) badgeOf;
+  final bool Function(T) enabledOf;
+  final ValueChanged<T> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return _CardBox(
+      child: Column(
+        children: [
+          for (int i = 0; i < items.length; i++) ...[
+            if (i > 0) const Divider(color: Colors.white10, height: 1),
+            _OptionRow(
+              title: titleOf(items[i]),
+              badge: badgeOf(items[i]),
+              selected: selected == items[i],
+              enabled: enabledOf(items[i]),
+              onTap: () => onSelect(items[i]),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

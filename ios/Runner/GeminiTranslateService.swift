@@ -71,7 +71,7 @@ final class GeminiTranslateService {
         Bạn là biên dịch viên truyện tranh chuyên nghiệp (Manga/Manhwa/Manhua/Comic).
         Hãy dịch các đoạn thoại OCR dưới đây (có thể là tiếng Nhật, Hàn, Trung hoặc Anh) sang Tiếng Việt theo phong cách: \(translationStyle).
         Yêu cầu:
-        - Dịch tự nhiên, đúng ngữ cảnh thoại truyện tranh, ngắn gọn để vừa khung bóng thoại.
+        - Dịch tự nhiên, đúng ngữ cảnh thoại truyện tranh, thật ngắn gọn súc tích để vừa khít khung bóng thoại nhỏ.
         - Sửa lỗi nhận diện OCR nhỏ nếu rõ ngữ cảnh (ví dụ ký tự gần giống).
         - Giữ nguyên id tương ứng và trả về JSON array đúng định dạng: [{"id": 0, "vi": "..."}].
 
@@ -79,55 +79,73 @@ final class GeminiTranslateService {
         \(inputJsonString)
         """
 
-        let body: [String: Any] = [
-            "contents": [
-                [
-                    "parts": [
-                        ["text": prompt]
-                    ]
-                ]
-            ],
-            "generationConfig": [
-                "temperature": 0.3,
-                "responseMimeType": "application/json"
+        let fastGenConfig: [String: Any] = [
+            "temperature": 0.25,
+            "responseMimeType": "application/json",
+            "thinkingConfig": [
+                "thinkingLevel": "MINIMAL",
+                "includeThoughts": false
             ]
         ]
+        let baseGenConfig: [String: Any] = [
+            "temperature": 0.25,
+            "responseMimeType": "application/json"
+        ]
 
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
-            completion(.failure(GeminiError.invalidResponse("Không thể tạo JSON request")))
-            return
+        func sendTranslateRequest(genConfig: [String: Any], allowFallback: Bool) {
+            let body: [String: Any] = [
+                "contents": [
+                    [
+                        "parts": [
+                            ["text": prompt]
+                        ]
+                    ]
+                ],
+                "generationConfig": genConfig
+            ]
+
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+                completion(.failure(GeminiError.invalidResponse("Không thể tạo JSON request")))
+                return
+            }
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = bodyData
+
+            session.dataTask(with: request) { data, response, error in
+                if let error = error {
+                    completion(.failure(error))
+                    return
+                }
+
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard let data = data else {
+                    completion(.failure(GeminiError.httpError(statusCode, "Không có dữ liệu phản hồi")))
+                    return
+                }
+
+                if statusCode < 200 || statusCode >= 300 {
+                    let message = Self.extractApiErrorMessage(from: data) ?? String(data: data, encoding: .utf8) ?? "Unknown error"
+                    if statusCode == 400 && allowFallback && message.localizedCaseInsensitiveContains("thinking") {
+                        sendTranslateRequest(genConfig: baseGenConfig, allowFallback: false)
+                        return
+                    }
+                    completion(.failure(GeminiError.httpError(statusCode, message)))
+                    return
+                }
+
+                do {
+                    let translatedMap = try Self.parseTranslationResponse(data: data)
+                    completion(.success(translatedMap))
+                } catch {
+                    completion(.failure(error))
+                }
+            }.resume()
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = bodyData
-
-        session.dataTask(with: request) { data, response, error in
-            if let error = error {
-                completion(.failure(error))
-                return
-            }
-
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data = data else {
-                completion(.failure(GeminiError.httpError(statusCode, "Không có dữ liệu phản hồi")))
-                return
-            }
-
-            if statusCode < 200 || statusCode >= 300 {
-                let message = Self.extractApiErrorMessage(from: data) ?? String(data: data, encoding: .utf8) ?? "Unknown error"
-                completion(.failure(GeminiError.httpError(statusCode, message)))
-                return
-            }
-
-            do {
-                let translatedMap = try Self.parseTranslationResponse(data: data)
-                completion(.success(translatedMap))
-            } catch {
-                completion(.failure(error))
-            }
-        }.resume()
+        sendTranslateRequest(genConfig: fastGenConfig, allowFallback: true)
     }
 
     func verifyApiKey(

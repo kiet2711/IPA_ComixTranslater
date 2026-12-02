@@ -1,12 +1,296 @@
-import Flutter
 import UIKit
+import Vision
+import WebKit
 import XCTest
+@testable import Runner
 
 class RunnerTests: XCTestCase {
 
-  func testExample() {
-    // If you add code to the Runner application, consider adding tests here.
-    // See https://developer.apple.com/documentation/xctest for more information about using XCTest.
-  }
+    private func makePortraitComicSnapshot() -> UIImage {
+        let size = CGSize(width: 780, height: 1350)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            // Ocean-blue gradient artwork background with waves
+            UIColor(red: 0.08, green: 0.45, blue: 0.82, alpha: 1.0).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(red: 0.28, green: 0.68, blue: 0.92, alpha: 0.45).setFill()
+            for y in stride(from: 650, to: 1300, by: 48) {
+                ctx.fill(CGRect(x: 0, y: y, width: 780, height: 14))
+            }
 
+            // Top-right white speech bubble with 2-line English dialogue
+            let bubbleRect = CGRect(x: 410, y: 120, width: 310, height: 190)
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: bubbleRect).fill()
+            UIColor.black.setStroke()
+            let stroke = UIBezierPath(ovalIn: bubbleRect)
+            stroke.lineWidth = 4
+            stroke.stroke()
+
+            let bubbleStyle = NSMutableParagraphStyle()
+            bubbleStyle.alignment = .center
+            NSAttributedString(
+                string: "PLEASE\nDON'T GO",
+                attributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 28),
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: bubbleStyle,
+                ]
+            ).draw(in: CGRect(x: 445, y: 175, width: 240, height: 90))
+
+            // Bottom-left white SFX / caption text directly over textured blue ocean
+            NSAttributedString(
+                string: "CRASH",
+                attributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 38),
+                    .foregroundColor: UIColor.white,
+                ]
+            ).draw(in: CGRect(x: 90, y: 980, width: 220, height: 55))
+        }
+    }
+
+    private final class TestWebNavDelegate: NSObject, WKNavigationDelegate {
+        var onFinish: (() -> Void)?
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onFinish?()
+        }
+    }
+
+    func testEasyListActuallyBlocksAdsInWKWebView() {
+        let store = WKContentRuleListStore.default()!
+
+        let networkJson = AdBlockRules.loadEasyListNetworkJson()
+        XCTAssertGreaterThan(networkJson.utf8.count, 500_000)
+
+        let cosmeticJson = AdBlockRules.loadEasyListCosmeticJson()
+        XCTAssertNotNil(cosmeticJson)
+
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        let cosmeticScript = AdBlockRules.buildCosmeticScript(blockPopups: true, hideEmptyAdBoxes: true)
+        ucc.addUserScript(WKUserScript(source: cosmeticScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController = ucc
+
+        let compileExp = expectation(description: "Compile both EasyList rule lists")
+        compileExp.expectedFulfillmentCount = 2
+
+        store.compileContentRuleList(
+            forIdentifier: "E2ETestEasyListNetV3",
+            encodedContentRuleList: networkJson
+        ) { list, err in
+            XCTAssertNil(err)
+            if let list = list { ucc.add(list) }
+            compileExp.fulfill()
+        }
+        store.compileContentRuleList(
+            forIdentifier: "E2ETestEasyListCosmetic",
+            encodedContentRuleList: cosmeticJson ?? "[]"
+        ) { list, err in
+            XCTAssertNil(err)
+            if let list = list { ucc.add(list) }
+            compileExp.fulfill()
+        }
+        wait(for: [compileExp], timeout: 30.0)
+
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let navDelegate = TestWebNavDelegate()
+        webView.navigationDelegate = navDelegate
+
+        let loadExp = expectation(description: "Wait for test HTML load & JS evaluation")
+        navDelegate.onFinish = {
+            let checkJs = """
+            const adBanner = document.getElementById('BannerAd');
+            const adsDesktop = document.querySelector('.ads--desktop');
+            const adContainer = document.querySelector('.ads-container');
+            const mangaEl = document.getElementById('MangaPanel');
+            let blockedFetch = false;
+            try {
+              await fetch('https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js');
+            } catch (_) {
+              blockedFetch = true;
+            }
+            return {
+              adDisplay: getComputedStyle(adBanner).display,
+              adsDesktopDisplay: getComputedStyle(adsDesktop).display,
+              adContainerDisplay: getComputedStyle(adContainer).display,
+              mangaDisplay: getComputedStyle(mangaEl).display,
+              blockedFetch: blockedFetch
+            };
+            """
+            webView.callAsyncJavaScript(checkJs, arguments: [:], in: nil, in: .page) { result in
+                switch result {
+                case .failure(let err):
+                    XCTFail("JS check failed: \(err.localizedDescription)")
+                case .success(let val):
+                    let dict = val as? [String: Any]
+                    XCTAssertEqual(dict?["adDisplay"] as? String, "none", "EasyList cosmetic rule should hide #BannerAd")
+                    XCTAssertEqual(dict?["adsDesktopDisplay"] as? String, "none", "EasyList cosmetic rule should hide .ads--desktop")
+                    XCTAssertEqual(dict?["adContainerDisplay"] as? String, "none", "Custom cosmetic shield should hide .ads-container")
+                    XCTAssertEqual(dict?["mangaDisplay"] as? String, "block", "EasyList must NOT hide comic panel")
+                    XCTAssertEqual(dict?["blockedFetch"] as? Bool, true, "EasyList network rule should block googlesyndication request")
+                }
+                loadExp.fulfill()
+            }
+        }
+
+        let html = """
+        <!doctype html>
+        <html>
+          <head><title>AdTest</title></head>
+          <body>
+            <div id="BannerAd" style="width:300px;height:120px;background:red;">AD</div>
+            <div class="ads--desktop" style="width:300px;height:80px;">AD_DESKTOP</div>
+            <div class="ads-container" style="width:300px;height:80px;">AD2</div>
+            <div id="MangaPanel" style="width:300px;height:400px;">COMIC</div>
+          </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/")!)
+        wait(for: [loadExp], timeout: 15.0)
+        withExtendedLifetime((webView, navDelegate)) {}
+    }
+
+    func testEndToEndDetectorAndInpainterPipelinesOnPortraitManga() throws {
+        let image = makePortraitComicSnapshot()
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let inpainter = MangaVisionInpainter.shared
+
+        // 0. Vision-only detector + CoreGraphics smart fill
+        let tVisionStart = CFAbsoluteTimeGetCurrent()
+        let visionPipe = try inpainter.detectTextClusters(
+            cgImage: cgImage,
+            detectorModelId: "vision-only",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let tVisionDetect = CFAbsoluteTimeGetCurrent() - tVisionStart
+        XCTAssertGreaterThanOrEqual(visionPipe.clusters.count, 2, "Vision-only should detect bubble and SFX clusters")
+        let visionTranslations = Dictionary(uniqueKeysWithValues: visionPipe.clusters.map {
+            ($0.id, $0.text.uppercased().contains("CRASH") ? "RẦM" : "KHÔNG THỂ NÀO ĐÂU ĐƯỢC NHỈ")
+        })
+        let tVisionInpaintStart = CFAbsoluteTimeGetCurrent()
+        let visionRendered = try XCTUnwrap(inpainter.eraseAndOverlayText(
+            cgImage: cgImage,
+            clusters: visionPipe.clusters,
+            translations: visionTranslations,
+            inpaintModelId: "coregraphics-smart",
+            strokeMask: nil,
+            preferredPtSize: 15,
+            fontName: "system"
+        ))
+        let tVisionInpaint = CFAbsoluteTimeGetCurrent() - tVisionInpaintStart
+        print(String(format: "PERF[vision-only + cg] detect=%.3fs render=%.3fs", tVisionDetect, tVisionInpaint))
+        let bubbleArea = CGRect(x: 410, y: 120, width: 310, height: 190)
+        if let vCg = visionRendered.cgImage {
+            let vReadback = try inpainter.detectTextClusters(
+                cgImage: vCg,
+                detectorModelId: "vision-only",
+                verticalMangaText: true,
+                groupSpeechBubbles: true
+            )
+            let vBubble = vReadback.clusters.first {
+                $0.text.uppercased().contains("KHÔNG") || $0.text.uppercased().contains("KHONG")
+            }
+            XCTAssertNotNil(vBubble, "Vision-only Vietnamese text should render legibly; got: \(vReadback.clusters.map(\.text))")
+            if let vb = vBubble {
+                XCTAssertTrue(bubbleArea.contains(vb.box), "Vision-only box \(vb.box) must stay inside speech bubble \(bubbleArea)")
+            }
+        }
+
+        // 1. Bubble Detector + AOT Inpainting
+        let tBubbleStart = CFAbsoluteTimeGetCurrent()
+        let bubblePipe = try inpainter.detectTextClusters(
+            cgImage: cgImage,
+            detectorModelId: "bubble-detector",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let tBubbleDetect = CFAbsoluteTimeGetCurrent() - tBubbleStart
+        XCTAssertGreaterThanOrEqual(bubblePipe.clusters.count, 2, "Should detect both bubble text and ocean text")
+        XCTAssertTrue(
+            bubblePipe.clusters.contains(where: { $0.bubbleBox != nil && $0.text.uppercased().contains("PLEASE") }),
+            "Bubble detector should group speech bubble text with bubbleBox attached"
+        )
+        var mockViMap: [Int: String] = [:]
+        for c in bubblePipe.clusters {
+            mockViMap[c.id] = c.text.uppercased().contains("CRASH") ? "RẦM" : "ĐỪNG ĐI MÀ"
+        }
+        let tAotStart = CFAbsoluteTimeGetCurrent()
+        let aotRendered = inpainter.eraseAndOverlayText(
+            cgImage: cgImage,
+            clusters: bubblePipe.clusters,
+            translations: mockViMap,
+            inpaintModelId: "aot-onnx",
+            strokeMask: bubblePipe.strokeMask,
+            preferredPtSize: 15,
+            fontName: "system"
+        )
+        let tAotRender = CFAbsoluteTimeGetCurrent() - tAotStart
+        print(String(format: "PERF[bubble-detector + aot-coreml] detect=%.3fs render=%.3fs", tBubbleDetect, tAotRender))
+        XCTAssertNotNil(aotRendered)
+
+        // Verify Vision OCR reads back Vietnamese text inside the speech bubble frame without overflowing outside
+        let aotCg = try XCTUnwrap(aotRendered?.cgImage)
+        let aotReadback = try inpainter.detectTextClusters(
+            cgImage: aotCg,
+            detectorModelId: "vision-only",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let bubbleCluster = aotReadback.clusters.first {
+            $0.text.uppercased().contains("ĐỪNG") || $0.text.uppercased().contains("DUNG") || $0.text.uppercased().contains("MÀ")
+        }
+        XCTAssertNotNil(bubbleCluster, "Vietnamese text should be legible after AOT inpaint + overlay; got: \(aotReadback.clusters.map(\.text))")
+        if let bc = bubbleCluster {
+            XCTAssertTrue(bubbleArea.contains(bc.box), "Rendered Vietnamese box \(bc.box) must stay inside speech bubble \(bubbleArea)")
+        }
+
+        // 2. Comic Text Detector (CoreML seg) + MI-GAN CoreML & AOT CoreML
+        let tCtdStart = CFAbsoluteTimeGetCurrent()
+        let ctdPipe = try inpainter.detectTextClusters(
+            cgImage: cgImage,
+            detectorModelId: "comic-text-detector",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        let tCtdDetect = CFAbsoluteTimeGetCurrent() - tCtdStart
+        print(String(format: "PERF[comic-text-detector] detect=%.3fs", tCtdDetect))
+        let strokeMask = try XCTUnwrap(ctdPipe.strokeMask)
+        XCTAssertEqual(strokeMask.count, cgImage.width * cgImage.height)
+        XCTAssertGreaterThan(strokeMask.filter { $0 > 0 }.count, 100, "CTD CoreML should output active stroke mask pixels")
+
+        let ctdTranslations = Dictionary(uniqueKeysWithValues: ctdPipe.clusters.map {
+            ($0.id, $0.text.uppercased().contains("CRASH") ? "RẦM" : "KHÔNG THỂ NÀO ĐÂU ĐƯỢC NHỈ")
+        })
+        for inpId in ["migan-coreml", "aot-onnx", "coregraphics-smart"] {
+            let tInpStart = CFAbsoluteTimeGetCurrent()
+            let rendered = try XCTUnwrap(inpainter.eraseAndOverlayText(
+                cgImage: cgImage,
+                clusters: ctdPipe.clusters,
+                translations: ctdTranslations,
+                inpaintModelId: inpId,
+                strokeMask: strokeMask,
+                preferredPtSize: 14,
+                fontName: "system"
+            ))
+            let tInp = CFAbsoluteTimeGetCurrent() - tInpStart
+            print(String(format: "PERF[ctd + %@] render=%.3fs", inpId, tInp))
+            let rCg = try XCTUnwrap(rendered.cgImage)
+            let readback = try inpainter.detectTextClusters(
+                cgImage: rCg,
+                detectorModelId: "vision-only",
+                verticalMangaText: true,
+                groupSpeechBubbles: true
+            )
+            let renderedBubble = readback.clusters.first {
+                $0.text.uppercased().contains("KHÔNG") || $0.text.uppercased().contains("KHONG")
+            }
+            XCTAssertNotNil(renderedBubble, "Long Vietnamese sentence should render legibly for \(inpId)")
+            if let rb = renderedBubble {
+                XCTAssertTrue(bubbleArea.contains(rb.box), "Rendered box \(rb.box) for \(inpId) must fit cleanly inside bubble \(bubbleArea)")
+            }
+        }
+    }
 }
