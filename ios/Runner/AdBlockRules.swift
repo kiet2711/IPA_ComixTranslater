@@ -256,7 +256,7 @@ enum AdBlockRules {
             }
           }
           const origOpen = window.open;
-          window.open = function(url, target, features) {
+          const handleWindowOpen = function(url, target, features) {
             try {
               if (!url || String(url).trim() === '' || String(url).trim() === 'about:blank') {
                 postBridge({ type: 'adBlocked', count: 1 });
@@ -269,22 +269,73 @@ enum AdBlockRules {
             } catch (_) {
               return makeDummyWin();
             }
-            return origOpen ? origOpen.call(window, url, target, features) : makeDummyWin();
+            return origOpen ? Reflect.apply(origOpen, window, [url, target, features]) : makeDummyWin();
           };
+          if (origOpen && typeof Proxy === 'function') {
+            window.open = new Proxy(origOpen, {
+              apply(target, thisArg, args) {
+                return handleWindowOpen(args[0], args[1], args[2]);
+              }
+            });
+          } else {
+            window.open = handleWindowOpen;
+          }
           const origAnchorClick = HTMLAnchorElement.prototype.click;
-          HTMLAnchorElement.prototype.click = function() {
+          const handleAnchorClick = function(targetEl, args) {
             try {
-              const href = this.getAttribute('href') || this.href || '';
-              const target = (this.getAttribute('target') || '').toLowerCase();
-              const rect = this.isConnected ? this.getBoundingClientRect() : { width: 0, height: 0 };
-              const invisibleOrDetached = !this.isConnected || (rect.width <= 1 && rect.height <= 1);
+              const href = targetEl.getAttribute('href') || targetEl.href || '';
+              const target = (targetEl.getAttribute('target') || '').toLowerCase();
+              const rect = targetEl.isConnected ? targetEl.getBoundingClientRect() : { width: 0, height: 0 };
+              const invisibleOrDetached = !targetEl.isConnected || (rect.width <= 1 && rect.height <= 1);
               if (HIJACK_SCHEMES.test(href) || ((target === '_blank' || invisibleOrDetached) && isBadTargetUrl(href))) {
                 postBridge({ type: 'adBlocked', count: 1 });
                 return;
               }
             } catch (_) {}
-            return origAnchorClick.apply(this, arguments);
+            return origAnchorClick.apply(targetEl, args);
           };
+          HTMLAnchorElement.prototype.click = typeof Proxy === 'function'
+            ? new Proxy(origAnchorClick, {
+                apply(target, thisArg, args) {
+                  return handleAnchorClick(thisArg, args);
+                }
+              })
+            : function() {
+                return handleAnchorClick(this, arguments);
+              };
+          if (typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype && HTMLFormElement.prototype.submit) {
+            const origFormSubmit = HTMLFormElement.prototype.submit;
+            const handleFormSubmit = function(formEl, args) {
+              try {
+                const target = (formEl.getAttribute('target') || '').toLowerCase();
+                const action = formEl.getAttribute('action') || formEl.action || '';
+                const rect = formEl.isConnected ? formEl.getBoundingClientRect() : { width: 0, height: 0 };
+                const hiddenOrDetached = !formEl.isConnected || (rect.width <= 1 && rect.height <= 1);
+                if ((target === '_blank' || hiddenOrDetached) && action && isBadTargetUrl(action)) {
+                  postBridge({ type: 'adBlocked', count: 1 });
+                  return;
+                }
+              } catch (_) {}
+              return origFormSubmit.apply(formEl, args);
+            };
+            HTMLFormElement.prototype.submit = typeof Proxy === 'function'
+              ? new Proxy(origFormSubmit, {
+                  apply(target, thisArg, args) {
+                    return handleFormSubmit(thisArg, args);
+                  }
+                })
+              : function() {
+                  return handleFormSubmit(this, arguments);
+                };
+          }
+          try {
+            if (window.Notification && typeof window.Notification.requestPermission === 'function') {
+              window.Notification.requestPermission = function(cb) {
+                if (typeof cb === 'function') { try { cb('denied'); } catch (_) {} }
+                return Promise.resolve('denied');
+              };
+            }
+          } catch (_) {}
           function isTransparentClickTrap(el) {
             if (!el || el === document.documentElement || el === document.body) return false;
             if (el.id && el.id.indexOf('tt-') === 0) return false;
@@ -312,6 +363,54 @@ enum AdBlockRules {
               return false;
             }
           }
+          const FAKE_PUSH_PHRASES = [
+            'e-captcha',
+            'mobile safari quyền riêng tư',
+            'hệ thống thông báo của mobile safari',
+            'nhấp vào cho phép nếu bạn không phải là robot',
+            'click allow if you are not a robot',
+            'nhấp vào "ok" rồi "cho phép"',
+            'nhấp vào \\"ok\\" rồi \\"cho phép\\"',
+            'tap allow to continue',
+            'press allow to verify'
+          ];
+          function isFakePushAdOverlay(el) {
+            if (!el || el === document.documentElement || el === document.body) return false;
+            if (el.id && el.id.indexOf('tt-') === 0) return false;
+            if (el.tagName === 'IFRAME') {
+              const s = (el.src || '').toLowerCase();
+              if (s.indexOf('cloudflare') !== -1 || s.indexOf('hcaptcha') !== -1 || s.indexOf('recaptcha') !== -1) return false;
+            }
+            if (el.querySelector && el.querySelector('iframe[src*="cloudflare"], iframe[src*="hcaptcha"], iframe[src*="recaptcha"]')) {
+              return false;
+            }
+            try {
+              const st = getComputedStyle(el);
+              if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+              const pos = st.position;
+              if (pos !== 'fixed' && pos !== 'absolute') return false;
+              const z = parseInt(st.zIndex, 10);
+              if (isNaN(z) || z < 999) return false;
+              const rawTxt = (el.innerText || el.textContent || '').slice(0, 600).toLowerCase();
+              if (!rawTxt) return false;
+              for (let i = 0; i < FAKE_PUSH_PHRASES.length; i++) {
+                if (rawTxt.indexOf(FAKE_PUSH_PHRASES[i]) !== -1) return true;
+              }
+              return false;
+            } catch (_) {
+              return false;
+            }
+          }
+          function neutralizeElement(el) {
+            if (!el || el.dataset && el.dataset.ttAdBlocked === '1') return;
+            try {
+              if (el.dataset) el.dataset.ttAdBlocked = '1';
+              el.style.setProperty('pointer-events', 'none', 'important');
+              el.style.setProperty('display', 'none', 'important');
+              el.style.setProperty('visibility', 'hidden', 'important');
+              postBridge({ type: 'adBlocked', count: 1 });
+            } catch (_) {}
+          }
           document.addEventListener('click', function(ev) {
             try {
               if (!ev.isTrusted) return;
@@ -329,9 +428,7 @@ enum AdBlockRules {
                 if (HIJACK_SCHEMES.test(href) || invisAnchor) {
                   ev.preventDefault();
                   ev.stopImmediatePropagation();
-                  anchor.style.setProperty('pointer-events', 'none', 'important');
-                  anchor.style.setProperty('display', 'none', 'important');
-                  postBridge({ type: 'adBlocked', count: 1 });
+                  neutralizeElement(anchor);
                   return;
                 }
                 if (href) {
@@ -350,25 +447,25 @@ enum AdBlockRules {
                   }
                 }
               }
-              if (isTransparentClickTrap(tgt)) {
+              if (isTransparentClickTrap(tgt) || isFakePushAdOverlay(tgt)) {
                 ev.preventDefault();
                 ev.stopImmediatePropagation();
-                tgt.style.setProperty('pointer-events', 'none', 'important');
-                tgt.style.setProperty('display', 'none', 'important');
-                postBridge({ type: 'adBlocked', count: 1 });
+                neutralizeElement(tgt);
               }
             } catch (_) {}
           }, true);
           let scanTimer = null;
           function neutralizeTraps() {
             try {
-              const all = document.body ? document.body.querySelectorAll('div, a, ins, section') : [];
-              for (let i = 0; i < all.length && i < 400; i++) {
+              const badScripts = document.querySelectorAll('script[data-clbaid]');
+              for (let i = 0; i < badScripts.length; i++) {
+                badScripts[i].remove();
+              }
+              const all = document.body ? document.body.querySelectorAll('div, a, ins, section, aside') : [];
+              for (let i = 0; i < all.length && i < 500; i++) {
                 const el = all[i];
-                if (isTransparentClickTrap(el)) {
-                  el.style.setProperty('pointer-events', 'none', 'important');
-                  el.style.setProperty('display', 'none', 'important');
-                  postBridge({ type: 'adBlocked', count: 1 });
+                if (isTransparentClickTrap(el) || isFakePushAdOverlay(el)) {
+                  neutralizeElement(el);
                 }
               }
             } catch (_) {}
@@ -379,6 +476,8 @@ enum AdBlockRules {
           }
           document.addEventListener('DOMContentLoaded', function() {
             neutralizeTraps();
+            setTimeout(neutralizeTraps, 400);
+            setTimeout(neutralizeTraps, 1200);
             try {
               new MutationObserver(scheduleTrapScan).observe(document.documentElement || document, {
                 childList: true,

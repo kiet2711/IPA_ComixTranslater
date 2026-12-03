@@ -47,11 +47,23 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
             r#"function abortCurrentScript(target, needle, context) {
   try {
     if (!target) return;
+    if (!window.__ttAcsErrInstalled) {
+      window.__ttAcsErrInstalled = true;
+      window.addEventListener('error', function(ev) {
+        try {
+          const msg = (ev && (ev.message || (ev.error && ev.error.message))) || '';
+          if (typeof msg === 'string' && /^__tt(?:Acs|Aopr|Aopw|Aost)_/.test(msg)) {
+            if (ev.preventDefault) ev.preventDefault();
+            if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+          }
+        } catch (_) {}
+      }, true);
+    }
     const parts = String(target).split('.');
     const prop = parts.pop();
     let owner = window;
     for (const p of parts) {
-      if (!owner || typeof owner !== 'object') return;
+      if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) return;
       owner = owner[p];
     }
     if (!owner || !prop) return;
@@ -59,31 +71,50 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
     const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
       ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
       : { test: s => s.indexOf(needle) !== -1 }) : null;
-    const validate = () => {
-      try {
-        const cs = document.currentScript;
-        if (!cs) return;
-        const txt = cs.textContent || cs.src || '';
-        if (!re || re.test(txt)) {
-          throw new ReferenceError(nonce);
-        }
-      } catch (e) {
-        if (e && e.message === nonce) throw e;
+    const hookFn = function(txt) {
+      if (!re || re.test(txt)) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
+            window.webkit.messageHandlers.mangaBridge.postMessage({ type: 'adBlocked', count: 1 });
+          }
+        } catch (_) {}
+        throw new ReferenceError(nonce);
       }
     };
-    let curVal = owner[prop];
-    const desc = Object.getOwnPropertyDescriptor(owner, prop);
-    if (desc && desc.configurable === false) return;
-    const prevErr = window.onerror;
-    window.onerror = function(msg) {
-      if (typeof msg === 'string' && msg.indexOf(nonce) !== -1) return true;
-      return prevErr ? prevErr.apply(this, arguments) : false;
-    };
-    Object.defineProperty(owner, prop, {
-      configurable: true,
-      get() { validate(); return curVal; },
-      set(v) { validate(); curVal = v; }
-    });
+    const hookKey = '__ttAcsHooks_' + prop;
+    if (!Array.isArray(owner[hookKey])) {
+      const hooks = [];
+      let desc = Object.getOwnPropertyDescriptor(owner, prop);
+      let dOwner = Object.getPrototypeOf(owner);
+      let protoDesc = desc;
+      while (!protoDesc && dOwner) {
+        protoDesc = Object.getOwnPropertyDescriptor(dOwner, prop);
+        dOwner = Object.getPrototypeOf(dOwner);
+      }
+      if (protoDesc && protoDesc.configurable === false) return;
+      const origGet = protoDesc && protoDesc.get;
+      const origSet = protoDesc && protoDesc.set;
+      let curVal = origGet ? undefined : owner[prop];
+      Object.defineProperty(owner, hookKey, { value: hooks, configurable: true, enumerable: false });
+      const runHooks = function() {
+        try {
+          const cs = document.currentScript;
+          if (!cs) return;
+          const txt = (cs.textContent || '') + '\n' + (cs.src || '');
+          for (let i = 0; i < hooks.length; i++) {
+            hooks[i](txt);
+          }
+        } catch (e) {
+          if (e && typeof e.message === 'string' && e.message.indexOf('__ttAcs_') === 0) throw e;
+        }
+      };
+      Object.defineProperty(owner, prop, {
+        configurable: true,
+        get() { runHooks(); return origGet ? origGet.call(this) : curVal; },
+        set(v) { runHooks(); if (origSet) origSet.call(this, v); else curVal = v; }
+      });
+    }
+    owner[hookKey].push(hookFn);
   } catch (_) {}
 }"#,
         ),
@@ -174,25 +205,60 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
     };
     const tMatch = mkMatch(typePat);
     const fMatch = mkMatch(fnPat);
+    const wmKey = Symbol.for('__ttAeldMatchers');
+    const wm = window[wmKey] || (window[wmKey] = new WeakMap());
     const targets = [EventTarget.prototype, window, document];
     for (const tgt of targets) {
-      if (!tgt || !tgt.addEventListener || tgt.addEventListener.__ttDefused) continue;
+      if (!tgt || typeof tgt.addEventListener !== 'function') continue;
+      if (tgt !== EventTarget.prototype && tgt.addEventListener === EventTarget.prototype.addEventListener && wm.has(EventTarget.prototype)) {
+        continue;
+      }
+      let matchers = wm.get(tgt);
+      if (Array.isArray(matchers)) {
+        matchers.push([tMatch, fMatch]);
+        if (tgt === EventTarget.prototype) break;
+        continue;
+      }
+      matchers = [[tMatch, fMatch]];
+      wm.set(tgt, matchers);
       const orig = tgt.addEventListener;
-      const wrapped = function(type, listener, options) {
-        try {
-          const typeOk = !tMatch || tMatch.test(String(type || ''));
-          const fnStr = typeof listener === 'function'
-            ? Function.prototype.toString.call(listener)
-            : (listener && listener.handleEvent ? String(listener.handleEvent) : '');
-          const fnOk = !fMatch || fMatch.test(fnStr);
-          if (typeOk && fnOk) {
-            return undefined;
-          }
-        } catch (_) {}
-        return orig.call(this, type, listener, options);
-      };
-      wrapped.__ttDefused = true;
-      tgt.addEventListener = wrapped;
+      const wrapFn = typeof Proxy === 'function'
+        ? new Proxy(orig, {
+            apply(target, thisArg, args) {
+              try {
+                const type = args[0];
+                const listener = args[1];
+                const fnStr = typeof listener === 'function'
+                  ? Function.prototype.toString.call(listener)
+                  : (listener && listener.handleEvent ? String(listener.handleEvent) : '');
+                for (let i = 0; i < matchers.length; i++) {
+                  const tm = matchers[i][0];
+                  const fm = matchers[i][1];
+                  if ((!tm || tm.test(String(type || ''))) && (!fm || fm.test(fnStr))) {
+                    return undefined;
+                  }
+                }
+              } catch (_) {}
+              return Reflect.apply(target, thisArg || tgt, args);
+            }
+          })
+        : function(type, listener, options) {
+            try {
+              const fnStr = typeof listener === 'function'
+                ? Function.prototype.toString.call(listener)
+                : (listener && listener.handleEvent ? String(listener.handleEvent) : '');
+              for (let i = 0; i < matchers.length; i++) {
+                const tm = matchers[i][0];
+                const fm = matchers[i][1];
+                if ((!tm || tm.test(String(type || ''))) && (!fm || fm.test(fnStr))) {
+                  return undefined;
+                }
+              }
+            } catch (_) {}
+            return orig.call(this, type, listener, options);
+          };
+      tgt.addEventListener = wrapFn;
+      if (tgt === EventTarget.prototype) break;
     }
   } catch (_) {}
 }"#,
@@ -261,22 +327,51 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
             r#"function noSetTimeoutIf(needle, delayMatch) {
   try {
     const orig = window.setTimeout;
-    if (!orig || orig.__ttDefused) return;
+    if (!orig) return;
     const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
       ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
       : { test: s => s.indexOf(needle) !== -1 }) : null;
-    const wrapped = function(fn, delay) {
-      try {
-        const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
-        const delayOk = !delayMatch || String(delay || 0) === String(delayMatch);
-        if (delayOk && (!re || re.test(fnStr))) {
-          return 0;
-        }
-      } catch (_) {}
-      return orig.apply(this, arguments);
-    };
-    wrapped.__ttDefused = true;
-    window.setTimeout = wrapped;
+    const sym = Symbol.for('__ttNoSetTimeoutIf');
+    let matchers = window[sym];
+    if (!Array.isArray(matchers)) {
+      matchers = [[re, delayMatch]];
+      window[sym] = matchers;
+      window.setTimeout = typeof Proxy === 'function'
+        ? new Proxy(orig, {
+            apply(target, thisArg, args) {
+              try {
+                const fn = args[0];
+                const delay = args[1];
+                const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+                for (let i = 0; i < matchers.length; i++) {
+                  const mRe = matchers[i][0];
+                  const mDelay = matchers[i][1];
+                  const delayOk = !mDelay || String(delay || 0) === String(mDelay);
+                  if (delayOk && (!mRe || mRe.test(fnStr))) {
+                    return 0;
+                  }
+                }
+              } catch (_) {}
+              return Reflect.apply(target, window, args);
+            }
+          })
+        : function(fn, delay) {
+            try {
+              const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+              for (let i = 0; i < matchers.length; i++) {
+                const mRe = matchers[i][0];
+                const mDelay = matchers[i][1];
+                const delayOk = !mDelay || String(delay || 0) === String(mDelay);
+                if (delayOk && (!mRe || mRe.test(fnStr))) {
+                  return 0;
+                }
+              }
+            } catch (_) {}
+            return orig.apply(window, arguments);
+          };
+    } else {
+      matchers.push([re, delayMatch]);
+    }
   } catch (_) {}
 }"#,
         ),
@@ -286,28 +381,57 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
             r#"function noSetIntervalIf(needle, delayMatch) {
   try {
     const orig = window.setInterval;
-    if (!orig || orig.__ttDefused) return;
+    if (!orig) return;
     const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
       ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
       : { test: s => s.indexOf(needle) !== -1 }) : null;
-    const wrapped = function(fn, delay) {
-      try {
-        const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
-        const delayOk = !delayMatch || String(delay || 0) === String(delayMatch);
-        if (delayOk && (!re || re.test(fnStr))) {
-          return 0;
-        }
-      } catch (_) {}
-      return orig.apply(this, arguments);
-    };
-    wrapped.__ttDefused = true;
-    window.setInterval = wrapped;
+    const sym = Symbol.for('__ttNoSetIntervalIf');
+    let matchers = window[sym];
+    if (!Array.isArray(matchers)) {
+      matchers = [[re, delayMatch]];
+      window[sym] = matchers;
+      window.setInterval = typeof Proxy === 'function'
+        ? new Proxy(orig, {
+            apply(target, thisArg, args) {
+              try {
+                const fn = args[0];
+                const delay = args[1];
+                const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+                for (let i = 0; i < matchers.length; i++) {
+                  const mRe = matchers[i][0];
+                  const mDelay = matchers[i][1];
+                  const delayOk = !mDelay || String(delay || 0) === String(mDelay);
+                  if (delayOk && (!mRe || mRe.test(fnStr))) {
+                    return 0;
+                  }
+                }
+              } catch (_) {}
+              return Reflect.apply(target, window, args);
+            }
+          })
+        : function(fn, delay) {
+            try {
+              const fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+              for (let i = 0; i < matchers.length; i++) {
+                const mRe = matchers[i][0];
+                const mDelay = matchers[i][1];
+                const delayOk = !mDelay || String(delay || 0) === String(mDelay);
+                if (delayOk && (!mRe || mRe.test(fnStr))) {
+                  return 0;
+                }
+              }
+            } catch (_) {}
+            return orig.apply(window, arguments);
+          };
+    } else {
+      matchers.push([re, delayMatch]);
+    }
   } catch (_) {}
 }"#,
         ),
         make_scriptlet(
             "no-window-open-if.js",
-            &["nowoif.js", "window.open-defuser.js"],
+            &["nowoif.js", "window.open-defuser.js", "prevent-window-open.js"],
             r#"function noWindowOpenIf(pattern) {
   try {
     const orig = window.open;
@@ -321,19 +445,49 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
       location: { href: 'about:blank', replace() {}, assign() {} },
       document: { write() {}, writeln() {}, open() {}, close() {} }
     };
-    window.open = function(url, target, features) {
-      try {
-        const s = String(url || '');
-        const hit = re.test(s);
-        if (negate ? !hit : hit) {
-          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
-            window.webkit.messageHandlers.mangaBridge.postMessage({ type: 'adBlocked', count: 1 });
-          }
-          return dummy;
-        }
-      } catch (_) {}
-      return orig ? orig.call(window, url, target, features) : null;
-    };
+    const sym = Symbol.for('__ttNoWindowOpenIf');
+    let matchers = window[sym];
+    if (!Array.isArray(matchers)) {
+      matchers = [[re, !!negate]];
+      window[sym] = matchers;
+      if (orig) {
+        window.open = typeof Proxy === 'function'
+          ? new Proxy(orig, {
+              apply(target, thisArg, args) {
+                try {
+                  const s = String(args[0] || '');
+                  for (let i = 0; i < matchers.length; i++) {
+                    const hit = matchers[i][0].test(s);
+                    if (matchers[i][1] ? !hit : hit) {
+                      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
+                        window.webkit.messageHandlers.mangaBridge.postMessage({ type: 'adBlocked', count: 1 });
+                      }
+                      return dummy;
+                    }
+                  }
+                } catch (_) {}
+                return Reflect.apply(target, window, args);
+              }
+            })
+          : function(url, target, features) {
+              try {
+                const s = String(url || '');
+                for (let i = 0; i < matchers.length; i++) {
+                  const hit = matchers[i][0].test(s);
+                  if (matchers[i][1] ? !hit : hit) {
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
+                      window.webkit.messageHandlers.mangaBridge.postMessage({ type: 'adBlocked', count: 1 });
+                    }
+                    return dummy;
+                  }
+                }
+              } catch (_) {}
+              return orig.call(window, url, target, features);
+            };
+      }
+    } else {
+      matchers.push([re, !!negate]);
+    }
   } catch (_) {}
 }"#,
         ),
@@ -381,7 +535,7 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
         ),
         make_scriptlet(
             "no-fetch-if.js",
-            &[],
+            &["prevent-fetch.js"],
             r#"function noFetchIf(propsPat) {
   try {
     const orig = window.fetch;
@@ -389,15 +543,28 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
     const re = propsPat ? (propsPat.startsWith('/') && propsPat.lastIndexOf('/') > 0
       ? new RegExp(propsPat.slice(1, propsPat.lastIndexOf('/')), propsPat.slice(propsPat.lastIndexOf('/') + 1))
       : { test: s => s.indexOf(propsPat) !== -1 }) : null;
-    window.fetch = function(input) {
-      try {
-        const u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-        if (!re || re.test(u)) {
-          return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
-        }
-      } catch (_) {}
-      return orig.apply(this, arguments);
-    };
+    window.fetch = typeof Proxy === 'function'
+      ? new Proxy(orig, {
+          apply(target, thisArg, args) {
+            try {
+              const input = args[0];
+              const u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              if (!re || re.test(u)) {
+                return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
+              }
+            } catch (_) {}
+            return Reflect.apply(target, window, args);
+          }
+        })
+      : function(input) {
+          try {
+            const u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+            if (!re || re.test(u)) {
+              return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
+            }
+          } catch (_) {}
+          return orig.apply(window, arguments);
+        };
   } catch (_) {}
 }"#,
         ),
@@ -428,8 +595,7 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
       if (cur && typeof cur === 'object') delete cur[parts[parts.length - 1]];
     };
     const origParse = JSON.parse;
-    JSON.parse = function() {
-      const res = origParse.apply(this, arguments);
+    const applyPrune = res => {
       try {
         if (res && typeof res === 'object') {
           if (!needles.length || needles.every(n => hasPath(res, n))) {
@@ -439,6 +605,15 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
       } catch (_) {}
       return res;
     };
+    JSON.parse = typeof Proxy === 'function'
+      ? new Proxy(origParse, {
+          apply(target, thisArg, args) {
+            return applyPrune(Reflect.apply(target, thisArg, args));
+          }
+        })
+      : function() {
+          return applyPrune(origParse.apply(this, arguments));
+        };
   } catch (_) {}
 }"#,
         ),
@@ -447,6 +622,269 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
             &[],
             r#"function windowCloseIf() {
   try { window.close = function() {}; } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "no-xhr-if.js",
+            &["prevent-xhr.js"],
+            r#"function noXhrIf(propsPat) {
+  try {
+    const proto = XMLHttpRequest.prototype;
+    if (!proto || !proto.open || !proto.send) return;
+    const re = propsPat ? (propsPat.startsWith('/') && propsPat.lastIndexOf('/') > 0
+      ? new RegExp(propsPat.slice(1, propsPat.lastIndexOf('/')), propsPat.slice(propsPat.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(propsPat) !== -1 }) : null;
+    const origOpen = proto.open;
+    const origSend = proto.send;
+    proto.open = function(method, url) {
+      try {
+        const u = String(url || '');
+        if (!re || re.test(u)) {
+          this.__ttBlockedXhr = true;
+          return;
+        }
+      } catch (_) {}
+      this.__ttBlockedXhr = false;
+      return origOpen.apply(this, arguments);
+    };
+    proto.send = function() {
+      if (this.__ttBlockedXhr) {
+        try {
+          Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+          Object.defineProperty(this, 'status', { value: 200, configurable: true });
+          Object.defineProperty(this, 'responseText', { value: '', configurable: true });
+          if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
+          if (typeof this.onload === 'function') this.onload();
+        } catch (_) {}
+        return;
+      }
+      return origSend.apply(this, arguments);
+    };
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "abort-on-stack-trace.js",
+            &["aost.js"],
+            r#"function abortOnStackTrace(chain, needle) {
+  try {
+    if (!chain || !needle) return;
+    if (!window.__ttAcsErrInstalled) {
+      window.__ttAcsErrInstalled = true;
+      window.addEventListener('error', function(ev) {
+        try {
+          const msg = (ev && (ev.message || (ev.error && ev.error.message))) || '';
+          if (typeof msg === 'string' && /^__tt(?:Acs|Aopr|Aopw|Aost)_/.test(msg)) {
+            if (ev.preventDefault) ev.preventDefault();
+            if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+          }
+        } catch (_) {}
+      }, true);
+    }
+    const nonce = '__ttAost_' + Math.random().toString(36).slice(2);
+    const re = needle.startsWith('/') && needle.lastIndexOf('/') > 0
+      ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(needle) !== -1 };
+    const checkStack = () => {
+      const err = new Error();
+      if (err.stack && re.test(err.stack)) {
+        throw new ReferenceError(nonce);
+      }
+    };
+    const parts = String(chain).split('.');
+    const prop = parts.pop();
+    let owner = window;
+    for (const p of parts) {
+      if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) return;
+      owner = owner[p];
+    }
+    if (!owner || !prop) return;
+    const desc = Object.getOwnPropertyDescriptor(owner, prop);
+    if (desc && desc.configurable === false) return;
+    let curVal = desc && desc.get ? undefined : owner[prop];
+    const origGet = desc && desc.get;
+    const origSet = desc && desc.set;
+    Object.defineProperty(owner, prop, {
+      configurable: true,
+      get() { checkStack(); return origGet ? origGet.call(this) : curVal; },
+      set(v) { checkStack(); if (origSet) origSet.call(this, v); else curVal = v; }
+    });
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "remove-node-text.js",
+            &["rmnt.js"],
+            r#"function removeNodeText(nodeName, textPat) {
+  try {
+    if (!nodeName) return;
+    const tagUpper = String(nodeName).trim().toUpperCase();
+    const re = textPat ? (textPat.startsWith('/') && textPat.lastIndexOf('/') > 0
+      ? new RegExp(textPat.slice(1, textPat.lastIndexOf('/')), textPat.slice(textPat.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(textPat) !== -1 }) : null;
+    const checkAndRemove = (root) => {
+      try {
+        const list = (root && root.querySelectorAll) ? root.querySelectorAll(nodeName) : document.querySelectorAll(nodeName);
+        for (let i = 0; i < list.length; i++) {
+          const el = list[i];
+          if (!el || !el.parentNode) continue;
+          const txt = el.textContent || '';
+          if (!re || re.test(txt)) {
+            el.textContent = '';
+            el.remove();
+          }
+        }
+      } catch (_) {}
+    };
+    checkAndRemove(document);
+    new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const n of m.addedNodes) {
+          if (n && n.nodeType === 1) {
+            if (n.nodeName === tagUpper && (!re || re.test(n.textContent || ''))) {
+              n.textContent = '';
+              n.remove();
+            } else if (n.querySelectorAll) {
+              checkAndRemove(n);
+            }
+          }
+        }
+      }
+    }).observe(document.documentElement || document, { childList: true, subtree: true });
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "noeval-if.js",
+            &["prevent-eval-if.js"],
+            r#"function noevalIf(needle) {
+  try {
+    const origEval = window.eval;
+    if (!origEval) return;
+    const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
+      ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(needle) !== -1 }) : null;
+    window.eval = typeof Proxy === 'function'
+      ? new Proxy(origEval, {
+          apply(target, thisArg, args) {
+            try {
+              if (!re || re.test(String(args[0] || ''))) return undefined;
+            } catch (_) {}
+            return Reflect.apply(target, window, args);
+          }
+        })
+      : function(code) {
+          try {
+            if (!re || re.test(String(code || ''))) return undefined;
+          } catch (_) {}
+          return origEval.apply(window, arguments);
+        };
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "adjust-setTimeout.js",
+            &["nano-setTimeout-booster.js", "nano-stb.js"],
+            r#"function adjustSetTimeout(needle, delay, boost) {
+  try {
+    const orig = window.setTimeout;
+    if (!orig) return;
+    const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
+      ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(needle) !== -1 }) : null;
+    const mult = Math.max(0.02, Math.min(50, parseFloat(boost || '0.05') || 0.05));
+    window.setTimeout = typeof Proxy === 'function'
+      ? new Proxy(orig, {
+          apply(target, thisArg, args) {
+            try {
+              const fn = args[0];
+              const ms = args[1];
+              const s = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+              if ((!re || re.test(s)) && (!delay || String(ms || 0) === String(delay))) {
+                const nextArgs = args.slice();
+                nextArgs[1] = Math.max(1, Math.round((Number(ms) || 0) * mult));
+                return Reflect.apply(target, window, nextArgs);
+              }
+            } catch (_) {}
+            return Reflect.apply(target, window, args);
+          }
+        })
+      : function(fn, ms) {
+          try {
+            const s = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+            if ((!re || re.test(s)) && (!delay || String(ms || 0) === String(delay))) {
+              return orig.call(window, fn, Math.max(1, Math.round((Number(ms) || 0) * mult)));
+            }
+          } catch (_) {}
+          return orig.apply(window, arguments);
+        };
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "adjust-setInterval.js",
+            &["nano-setInterval-booster.js", "nano-sib.js"],
+            r#"function adjustSetInterval(needle, delay, boost) {
+  try {
+    const orig = window.setInterval;
+    if (!orig) return;
+    const re = needle ? (needle.startsWith('/') && needle.lastIndexOf('/') > 0
+      ? new RegExp(needle.slice(1, needle.lastIndexOf('/')), needle.slice(needle.lastIndexOf('/') + 1))
+      : { test: s => s.indexOf(needle) !== -1 }) : null;
+    const mult = Math.max(0.02, Math.min(50, parseFloat(boost || '0.05') || 0.05));
+    window.setInterval = typeof Proxy === 'function'
+      ? new Proxy(orig, {
+          apply(target, thisArg, args) {
+            try {
+              const fn = args[0];
+              const ms = args[1];
+              const s = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+              if ((!re || re.test(s)) && (!delay || String(ms || 0) === String(delay))) {
+                const nextArgs = args.slice();
+                nextArgs[1] = Math.max(10, Math.round((Number(ms) || 0) * mult));
+                return Reflect.apply(target, window, nextArgs);
+              }
+            } catch (_) {}
+            return Reflect.apply(target, window, args);
+          }
+        })
+      : function(fn, ms) {
+          try {
+            const s = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn || '');
+            if ((!re || re.test(s)) && (!delay || String(ms || 0) === String(delay))) {
+              return orig.call(window, fn, Math.max(10, Math.round((Number(ms) || 0) * mult)));
+            }
+          } catch (_) {}
+          return orig.apply(window, arguments);
+        };
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "set-local-storage-item.js",
+            &[],
+            r#"function setLocalStorageItem(key, val) {
+  try {
+    if (key) window.localStorage.setItem(String(key), String(val === '$remove$' ? '' : (val || '')));
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "set-session-storage-item.js",
+            &[],
+            r#"function setSessionStorageItem(key, val) {
+  try {
+    if (key) window.sessionStorage.setItem(String(key), String(val === '$remove$' ? '' : (val || '')));
+  } catch (_) {}
+}"#,
+        ),
+        make_scriptlet(
+            "set-cookie.js",
+            &[],
+            r#"function setCookie(name, val, path) {
+  try {
+    if (name) document.cookie = encodeURIComponent(name) + '=' + encodeURIComponent(val || '') + '; path=' + (path || '/') + '; SameSite=Lax';
+  } catch (_) {}
 }"#,
         ),
     ]
@@ -873,6 +1311,9 @@ pub extern "C" fn manga_adblock_convert_to_content_blocking(
             let Some(clean) = sanitize_cb_rule(rule) else {
                 continue;
             };
+            if matches!(clean.action.typ, CbType::CssDisplayNone) {
+                continue;
+            }
             if matches!(clean.action.typ, CbType::IgnorePreviousRules) {
                 ignore_rules.push(clean);
             } else {
@@ -923,9 +1364,14 @@ pub extern "C" fn manga_adblock_convert_to_content_blocking(
 mod tests {
     use super::*;
     use std::ffi::CString;
+    use std::sync::Mutex;
+
+    // All FFI tests share global `ENGINE_STATE`; serialize them under parallel `cargo test`.
+    static ENGINE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_abpvn_network_popup_cosmetic_scriptlet_and_dat_roundtrip() {
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap();
         let sample_rules = r#"
 ! Title: ABPVN Test Rules
 ||popads.net^$third-party
@@ -1032,5 +1478,86 @@ nettruyen.com##+js(set, isVip, true)
         assert!(!shards.is_empty());
         assert!(shards[0].is_ascii());
         assert!(shards[0].contains("popads"));
+    }
+
+    #[test]
+    fn test_rawkuma_rules_and_chained_acs_scriptlets() {
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap();
+        let rules = r#"
+.com/bn.js$3p
+||detoxifylagoonsnugness.com^
+rawkuma.net##+js(abort-current-script, document.createElement, DOMTokenList:)
+rawkuma.net##+js(abort-current-script, document.createElement, break;case $.)
+rawkuma.net##+js(abort-current-script, WebAssembly, atob)
+rawkuma.net##+js(prevent-fetch, /ads/)
+rawkuma.net##+js(rmnt, script, WebAssembly)
+"#;
+        let c_rules = CString::new(rules).unwrap();
+        assert_eq!(manga_adblock_init_from_lists(c_rules.as_ptr()), 1);
+
+        let src = CString::new("https://rawkuma.net/manga/test/chapter-1/").unwrap();
+        let bn1 = CString::new("https://detoxifylagoonsnugness.com/bn.js").unwrap();
+        let bn2 = CString::new("https://randomdga.com/bn.js").unwrap();
+        let script_type = CString::new("script").unwrap();
+
+        assert_eq!(manga_adblock_check_request(bn1.as_ptr(), src.as_ptr(), script_type.as_ptr()), 1);
+        assert_eq!(manga_adblock_check_request(bn2.as_ptr(), src.as_ptr(), script_type.as_ptr()), 1);
+
+        let cos_ptr = manga_adblock_url_cosmetic_resources(src.as_ptr());
+        assert!(!cos_ptr.is_null());
+        let cos_json = unsafe { CStr::from_ptr(cos_ptr) }.to_str().unwrap().to_string();
+        manga_adblock_free_string(cos_ptr);
+
+        assert!(cos_json.contains("abortCurrentScript"), "missing abortCurrentScript: {cos_json}");
+        assert!(cos_json.contains("DOMTokenList:"), "missing DOMTokenList invocation: {cos_json}");
+        assert!(cos_json.contains("break;case $."), "missing second chained acs invocation: {cos_json}");
+        assert!(cos_json.contains("WebAssembly"), "missing WebAssembly acs invocation: {cos_json}");
+        assert!(cos_json.contains("noFetchIf"), "missing prevent-fetch alias: {cos_json}");
+        assert!(cos_json.contains("removeNodeText"), "missing rmnt alias: {cos_json}");
+        assert!(cos_json.contains("__ttAcsHooks_"), "missing chained hook array: {cos_json}");
+    }
+
+    #[test]
+    fn test_content_blocking_skips_css_and_scriptlets_use_proxy() {
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap();
+        let rules = r#"
+||popads.net^$third-party
+@@||cdn.example.com^$image
+example.com##.ads-banner-top
+###BannerAdGlobal
+comix.to##+js(no-setInterval-if, /\+3e4>/, 3000)
+comix.to##+js(no-setTimeout-if, popup, 500)
+comix.to##+js(addEventListener-defuser, click, openAd)
+comix.to##+js(no-window-open-if)
+"#;
+        let c_rules = CString::new(rules).unwrap();
+        let cb_ptr = manga_adblock_convert_to_content_blocking(c_rules.as_ptr(), 35_000);
+        let cb_outer = unsafe { CStr::from_ptr(cb_ptr) }.to_str().unwrap().to_string();
+        manga_adblock_free_string(cb_ptr);
+
+        let shards: Vec<String> = serde_json::from_str(&cb_outer).unwrap();
+        assert_eq!(shards.len(), 1);
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&shards[0]).unwrap();
+        let types: Vec<String> = entries
+            .iter()
+            .filter_map(|v| v["action"]["type"].as_str().map(str::to_string))
+            .collect();
+        assert!(types.contains(&"block".to_string()), "expected block rule in: {types:?}");
+        assert!(types.contains(&"ignore-previous-rules".to_string()), "expected ignore-previous-rules in: {types:?}");
+        assert!(!types.contains(&"css-display-none".to_string()), "css-display-none must be omitted: {types:?}");
+
+        assert_eq!(manga_adblock_init_from_lists(c_rules.as_ptr()), 1);
+        let comix = CString::new("https://comix.to/").unwrap();
+        let cos_ptr = manga_adblock_url_cosmetic_resources(comix.as_ptr());
+        let cos_json = unsafe { CStr::from_ptr(cos_ptr) }.to_str().unwrap().to_string();
+        manga_adblock_free_string(cos_ptr);
+
+        for snippet in ["new Proxy(orig", "Reflect.apply(target"] {
+            assert!(cos_json.contains(snippet), "missing {snippet} in {cos_json}");
+        }
+        assert!(cos_json.contains("noSetIntervalIf"));
+        assert!(cos_json.contains("noSetTimeoutIf"));
+        assert!(cos_json.contains("addEventListenerDefuser"));
+        assert!(cos_json.contains("noWindowOpenIf"));
     }
 }

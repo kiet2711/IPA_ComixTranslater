@@ -500,6 +500,9 @@ final class AppSettingsStore {
     var abpvnEnabled: Bool = true {
         didSet { defaults.set(abpvnEnabled, forKey: "tt_ad_abpvn") }
     }
+    var adGuardBaseEnabled: Bool = true {
+        didSet { defaults.set(adGuardBaseEnabled, forKey: "tt_ad_adguard_base") }
+    }
     var adGuardMobileEnabled: Bool = true {
         didSet { defaults.set(adGuardMobileEnabled, forKey: "tt_ad_adguard_mobile") }
     }
@@ -597,6 +600,13 @@ final class AppSettingsStore {
                 enabled: abpvnEnabled
             ),
             AdBlockListOption(
+                id: "adguard_base",
+                title: "AdGuard Base & Anti-Adblock",
+                subtitle: "Chặn script tạo domain ngẫu nhiên (DGA), pop-up giả thông báo & trang truyện quốc tế",
+                ruleCount: "41.000+ luật",
+                enabled: adGuardBaseEnabled
+            ),
+            AdBlockListOption(
                 id: "adguard_mobile",
                 title: "AdGuard Mobile & Popups",
                 subtitle: "Chặn quảng cáo di động, pop-up nổi và lớp phủ gây phiền trên mobile",
@@ -637,6 +647,7 @@ final class AppSettingsStore {
     func setAdBlockListEnabled(_ id: String, _ enabled: Bool) {
         switch id {
         case "abpvn": abpvnEnabled = enabled
+        case "adguard_base": adGuardBaseEnabled = enabled
         case "adguard_mobile": adGuardMobileEnabled = enabled
         case "ublock_shield": uBlockShieldEnabled = enabled
         case "easylist": easyListEnabled = enabled
@@ -724,6 +735,9 @@ final class AppSettingsStore {
         }
         if defaults.object(forKey: "tt_ad_abpvn") != nil {
             abpvnEnabled = defaults.bool(forKey: "tt_ad_abpvn")
+        }
+        if defaults.object(forKey: "tt_ad_adguard_base") != nil {
+            adGuardBaseEnabled = defaults.bool(forKey: "tt_ad_adguard_base")
         }
         if defaults.object(forKey: "tt_ad_adguard_mobile") != nil {
             adGuardMobileEnabled = defaults.bool(forKey: "tt_ad_adguard_mobile")

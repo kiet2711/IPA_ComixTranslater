@@ -5,12 +5,20 @@ import WebKit
 
 struct AdBlockFilterGroupConfig: Equatable, Sendable {
     let abpvnEnabled: Bool
+    let adGuardBaseEnabled: Bool
     let adGuardMobileEnabled: Bool
     let uBlockShieldEnabled: Bool
     let customListsHash: String
 
-    init(abpvnEnabled: Bool, adGuardMobileEnabled: Bool, uBlockShieldEnabled: Bool, customListsHash: String = "") {
+    init(
+        abpvnEnabled: Bool,
+        adGuardBaseEnabled: Bool = true,
+        adGuardMobileEnabled: Bool,
+        uBlockShieldEnabled: Bool,
+        customListsHash: String = ""
+    ) {
         self.abpvnEnabled = abpvnEnabled
+        self.adGuardBaseEnabled = adGuardBaseEnabled
         self.adGuardMobileEnabled = adGuardMobileEnabled
         self.uBlockShieldEnabled = uBlockShieldEnabled
         self.customListsHash = customListsHash
@@ -61,6 +69,15 @@ final class AdBlockEngineManager {
             ]
         ),
         AdBlockFilterGroupDef(
+            id: "adguard_base",
+            sources: [
+                AdBlockFilterSourceDef(
+                    filename: "adguard_base.txt",
+                    remoteURL: URL(string: "https://filters.adtidy.org/extension/ublock/filters/2_optimized.txt")
+                ),
+            ]
+        ),
+        AdBlockFilterGroupDef(
             id: "adguard_mobile",
             sources: [
                 AdBlockFilterSourceDef(
@@ -101,6 +118,8 @@ final class AdBlockEngineManager {
     private var _rulesRevision: Int = 0
     private var _isUpdating: Bool = false
     private var _loadedSignatureKey: String?
+    private var _loadingSignatureKey: String?
+    private var _pendingReadyCompletions: [String: [@Sendable () -> Void]] = [:]
     private var didCheckStaleUpdate: Bool = false
 
     private static let staleIntervalSeconds: TimeInterval = 48 * 3600
@@ -168,10 +187,16 @@ final class AdBlockEngineManager {
         return nil
     }
 
-    func activeFilterGroups(abpvn: Bool, adGuardMobile: Bool, uBlockShield: Bool) -> [AdBlockFilterGroupDef] {
+    func activeFilterGroups(
+        abpvn: Bool,
+        adGuardBase: Bool = true,
+        adGuardMobile: Bool,
+        uBlockShield: Bool
+    ) -> [AdBlockFilterGroupDef] {
         Self.filterGroups.filter { group in
             switch group.id {
             case "abpvn": return abpvn
+            case "adguard_base": return adGuardBase
             case "adguard_mobile": return adGuardMobile
             case "ublock_shield": return uBlockShield
             default: return false
@@ -179,8 +204,18 @@ final class AdBlockEngineManager {
         }
     }
 
-    func currentListsFingerprint(abpvn: Bool, adGuardMobile: Bool, uBlockShield: Bool) -> String {
-        let groups = activeFilterGroups(abpvn: abpvn, adGuardMobile: adGuardMobile, uBlockShield: uBlockShield)
+    func currentListsFingerprint(
+        abpvn: Bool,
+        adGuardBase: Bool = true,
+        adGuardMobile: Bool,
+        uBlockShield: Bool
+    ) -> String {
+        let groups = activeFilterGroups(
+            abpvn: abpvn,
+            adGuardBase: adGuardBase,
+            adGuardMobile: adGuardMobile,
+            uBlockShield: uBlockShield
+        )
         var hasher = SHA256()
         for g in groups {
             hasher.update(data: Data(g.id.utf8))
@@ -204,31 +239,136 @@ final class AdBlockEngineManager {
 
     // MARK: - Engine Lifecycle (.dat Cache + Synchronous Queries)
 
+    private struct CachedDatMetadata: Codable {
+        let sig: String
+        let datFilename: String
+        let listCount: Int
+        let ruleLines: Int
+        let bundleVersion: String
+    }
+
+    private func datMetadataUrl() -> URL {
+        engineBaseDir().appendingPathComponent("last_dat_info.json")
+    }
+
+    /// Attempts an instant synchronous load (~10ms) from a matching pre-built `.dat` snapshot
+    /// so the very first navigation on launch already has all network + scriptlet rules active.
+    @discardableResult
+    func loadCachedDatSyncIfNeeded(
+        abpvn: Bool,
+        adGuardBase: Bool = true,
+        adGuardMobile: Bool,
+        uBlockShield: Bool
+    ) -> Bool {
+        let sig = currentListsFingerprint(
+            abpvn: abpvn,
+            adGuardBase: adGuardBase,
+            adGuardMobile: adGuardMobile,
+            uBlockShield: uBlockShield
+        )
+        let already = stateLock.withLock { _isEngineReady && _loadedSignatureKey == sig }
+        if already { return true }
+
+        let metaUrl = datMetadataUrl()
+        let appVer = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
+            + "-"
+            + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+        guard let metaData = try? Data(contentsOf: metaUrl),
+              let meta = try? JSONDecoder().decode(CachedDatMetadata.self, from: metaData),
+              meta.sig == sig,
+              meta.bundleVersion == appVer else {
+            return false
+        }
+
+        let datUrl = engineBaseDir().appendingPathComponent(meta.datFilename)
+        guard FileManager.default.fileExists(atPath: datUrl.path),
+              let dat = try? Data(contentsOf: datUrl),
+              !dat.isEmpty else {
+            return false
+        }
+
+        let ok = dat.withUnsafeBytes { rawBuf -> Int32 in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return manga_adblock_load_dat(ptr, dat.count)
+        }
+        guard ok == 1 else { return false }
+
+        stateLock.withLock {
+            _isEngineReady = true
+            _activeListCount = meta.listCount
+            _totalRawRuleLines = meta.ruleLines
+            _loadedSignatureKey = sig
+        }
+        return true
+    }
+
+    private enum EnsureEngineAction {
+        case alreadyReady
+        case waitInFlight
+        case enqueueNew
+    }
+
     func ensureEngineReady(
         abpvn: Bool,
+        adGuardBase: Bool = true,
         adGuardMobile: Bool,
         uBlockShield: Bool,
         completion: (@Sendable () -> Void)? = nil
     ) {
-        let sig = currentListsFingerprint(abpvn: abpvn, adGuardMobile: adGuardMobile, uBlockShield: uBlockShield)
-        let alreadyLoaded = stateLock.withLock { _isEngineReady && _loadedSignatureKey == sig }
-        if alreadyLoaded {
+        let sig = currentListsFingerprint(
+            abpvn: abpvn,
+            adGuardBase: adGuardBase,
+            adGuardMobile: adGuardMobile,
+            uBlockShield: uBlockShield
+        )
+        let action: EnsureEngineAction = stateLock.withLock {
+            if _isEngineReady && _loadedSignatureKey == sig {
+                return .alreadyReady
+            }
+            if let completion {
+                _pendingReadyCompletions[sig, default: []].append(completion)
+            }
+            if _loadingSignatureKey == sig {
+                return .waitInFlight
+            }
+            _loadingSignatureKey = sig
+            return .enqueueNew
+        }
+
+        switch action {
+        case .alreadyReady:
             if let completion {
                 DispatchQueue.main.async { completion() }
             }
             return
-        }
-
-        engineQueue.async { [weak self] in
-            guard let self else { return }
-            self.loadOrBuildEngineSync(
-                abpvn: abpvn,
-                adGuardMobile: adGuardMobile,
-                uBlockShield: uBlockShield,
-                signatureKey: sig
-            )
-            if let completion {
-                DispatchQueue.main.async { completion() }
+        case .waitInFlight:
+            return
+        case .enqueueNew:
+            engineQueue.async { [weak self] in
+                guard let self else { return }
+                let stillReady = self.stateLock.withLock { self._isEngineReady && self._loadedSignatureKey == sig }
+                if !stillReady {
+                    self.loadOrBuildEngineSync(
+                        abpvn: abpvn,
+                        adGuardBase: adGuardBase,
+                        adGuardMobile: adGuardMobile,
+                        uBlockShield: uBlockShield,
+                        signatureKey: sig
+                    )
+                }
+                let callbacks: [@Sendable () -> Void] = self.stateLock.withLock {
+                    if self._loadingSignatureKey == sig {
+                        self._loadingSignatureKey = nil
+                    }
+                    return self._pendingReadyCompletions.removeValue(forKey: sig) ?? []
+                }
+                if !callbacks.isEmpty {
+                    DispatchQueue.main.async {
+                        for cb in callbacks {
+                            cb()
+                        }
+                    }
+                }
             }
         }
     }
@@ -237,12 +377,23 @@ final class AdBlockEngineManager {
     @discardableResult
     func loadOrBuildEngineSync(
         abpvn: Bool,
+        adGuardBase: Bool = true,
         adGuardMobile: Bool,
         uBlockShield: Bool,
         signatureKey: String? = nil
     ) -> Bool {
-        let sig = signatureKey ?? currentListsFingerprint(abpvn: abpvn, adGuardMobile: adGuardMobile, uBlockShield: uBlockShield)
-        let groups = activeFilterGroups(abpvn: abpvn, adGuardMobile: adGuardMobile, uBlockShield: uBlockShield)
+        let sig = signatureKey ?? currentListsFingerprint(
+            abpvn: abpvn,
+            adGuardBase: adGuardBase,
+            adGuardMobile: adGuardMobile,
+            uBlockShield: uBlockShield
+        )
+        let groups = activeFilterGroups(
+            abpvn: abpvn,
+            adGuardBase: adGuardBase,
+            adGuardMobile: adGuardMobile,
+            uBlockShield: uBlockShield
+        )
 
         var listCount = 0
         var ruleLines = 0
@@ -293,6 +444,22 @@ final class AdBlockEngineManager {
                     cleanupStaleDatFiles(exceptFilename: datUrl.lastPathComponent, in: baseDir)
                     try? blob.write(to: datUrl, options: .atomic)
                 }
+            }
+        }
+
+        if loaded && !combinedSections.isEmpty {
+            let appVer = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
+                + "-"
+                + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+            let meta = CachedDatMetadata(
+                sig: sig,
+                datFilename: datUrl.lastPathComponent,
+                listCount: listCount,
+                ruleLines: ruleLines,
+                bundleVersion: appVer
+            )
+            if let metaData = try? JSONEncoder().encode(meta) {
+                try? metaData.write(to: datMetadataUrl(), options: .atomic)
             }
         }
 
@@ -447,9 +614,14 @@ final class AdBlockEngineManager {
             let (fp, shards) = self.buildContentBlockingShards(forGroupId: groupId)
             guard !shards.isEmpty else { return }
 
+            let validIdentifiers = Set((0..<shards.count).map { "TruyenRustNetCB_\(groupId)_\(fp)_\($0)" })
+            Task { @MainActor in
+                self.purgeStaleRuleLists(store: store, groupId: groupId, keepingIdentifiers: validIdentifiers)
+            }
+
             for (idx, shardJson) in shards.enumerated() {
                 guard generationCheck() else { return }
-                let identifier = "TruyenRustCB_\(groupId)_\(fp)_\(idx)"
+                let identifier = "TruyenRustNetCB_\(groupId)_\(fp)_\(idx)"
                 Task { @MainActor in
                     guard generationCheck() else { return }
                     if let cached = await self.lookupRuleList(store: store, identifier: identifier) {
@@ -495,6 +667,36 @@ final class AdBlockEngineManager {
                     NSLog("AdBlock \(identifier) compile warning: \(error.localizedDescription)")
                 }
                 cont.resume(returning: list)
+            }
+        }
+    }
+
+    @MainActor
+    func purgeLegacyRuleLists(store: WKContentRuleListStore) {
+        purgeStaleRuleLists(store: store, groupId: nil, keepingIdentifiers: [])
+    }
+
+    @MainActor
+    func purgeStaleRuleLists(
+        store: WKContentRuleListStore,
+        groupId: String? = nil,
+        keepingIdentifiers: Set<String>
+    ) {
+        store.getAvailableContentRuleListIdentifiers { identifiers in
+            guard let identifiers, !identifiers.isEmpty else { return }
+            for id in identifiers {
+                if id.hasPrefix("TruyenRustCB_") {
+                    store.removeContentRuleList(forIdentifier: id) { _ in }
+                    continue
+                }
+                if let groupId {
+                    let groupPrefix = "TruyenRustNetCB_\(groupId)_"
+                    if id.hasPrefix(groupPrefix) && !keepingIdentifiers.contains(id) {
+                        store.removeContentRuleList(forIdentifier: id) { _ in }
+                    }
+                } else if id.hasPrefix("TruyenRustNetCB_") && !keepingIdentifiers.isEmpty && !keepingIdentifiers.contains(id) {
+                    store.removeContentRuleList(forIdentifier: id) { _ in }
+                }
             }
         }
     }
@@ -668,13 +870,19 @@ final class AdBlockEngineManager {
             let s = await MainActor.run {
                 (
                     AppSettingsStore.shared.abpvnEnabled,
+                    AppSettingsStore.shared.adGuardBaseEnabled,
                     AppSettingsStore.shared.adGuardMobileEnabled,
                     AppSettingsStore.shared.uBlockShieldEnabled
                 )
             }
             await withCheckedContinuation { cont in
                 engineQueue.async {
-                    self.loadOrBuildEngineSync(abpvn: s.0, adGuardMobile: s.1, uBlockShield: s.2)
+                    self.loadOrBuildEngineSync(
+                        abpvn: s.0,
+                        adGuardBase: s.1,
+                        adGuardMobile: s.2,
+                        uBlockShield: s.3
+                    )
                     cont.resume()
                 }
             }

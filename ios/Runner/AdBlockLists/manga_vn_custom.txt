@@ -116,3 +116,8 @@
 ##a[href*="hi88"] > img
 ##a[href*="mb66"] > img
 ##a[href*="shbet"] > img
+
+! --- RawKuma mirror parity (.com -> .net) ---
+rawkuma.net##+js(addEventListener-defuser, readystatechange, document.removeEventListener)
+rawkuma.net##+js(addEventListener-defuser, mousedown, shown_at)
+rawkuma.net##+js(no-window-open-if)

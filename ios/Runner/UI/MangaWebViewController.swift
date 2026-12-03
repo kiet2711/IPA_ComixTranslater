@@ -41,6 +41,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     private struct AdBlockConfigSignature: Equatable {
         let adBlockEnabled: Bool
         let abpvnEnabled: Bool
+        let adGuardBaseEnabled: Bool
         let adGuardMobileEnabled: Bool
         let uBlockShieldEnabled: Bool
         let easyListEnabled: Bool
@@ -55,6 +56,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
             return AdBlockConfigSignature(
                 adBlockEnabled: s.adBlockEnabled,
                 abpvnEnabled: s.abpvnEnabled,
+                adGuardBaseEnabled: s.adGuardBaseEnabled,
                 adGuardMobileEnabled: s.adGuardMobileEnabled,
                 uBlockShieldEnabled: s.uBlockShieldEnabled,
                 easyListEnabled: s.easyListEnabled,
@@ -73,6 +75,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     var canGoForward: Bool = false
     var blockedCount: Int = 0
     var extractedImages: [ExtractedWebImage] = []
+    var lastLoadError: String? = nil
 
     @ObservationIgnored
     private var _webView: WKWebView?
@@ -89,6 +92,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     private var lastAdSignature: AdBlockConfigSignature = AdBlockConfigSignature(
         adBlockEnabled: true,
         abpvnEnabled: true,
+        adGuardBaseEnabled: true,
         adGuardMobileEnabled: true,
         uBlockShieldEnabled: true,
         easyListEnabled: true,
@@ -125,10 +129,30 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     private var currentPageDomainCss: String = ""
     @ObservationIgnored
     private var activeRuleListsBypassedForWhitelist: Bool = false
+    @ObservationIgnored
+    private var installedUserScriptsHost: String = ""
+    @ObservationIgnored
+    private var installedUserScriptsRevision: Int = -1
+    @ObservationIgnored
+    private var installedUserScriptsHadEngineReady: Bool = false
 
     override init() {
         super.init()
+        let s = AppSettingsStore.shared
         lastAdSignature = AdBlockConfigSignature.current()
+        AdBlockEngineManager.shared.ensureEngineReady(
+            abpvn: s.abpvnEnabled,
+            adGuardBase: s.adGuardBaseEnabled,
+            adGuardMobile: s.adGuardMobileEnabled,
+            uBlockShield: s.uBlockShieldEnabled
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let wv = self._webView else { return }
+                if !self.installedUserScriptsHadEngineReady {
+                    self.installUserScripts(on: wv)
+                }
+            }
+        }
     }
 
     /// Creates `WKWebView` lazily once a `UIWindowScene` / `UIViewController` exists, avoiding
@@ -160,6 +184,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         lastAdSignature = AdBlockConfigSignature.current()
         AdBlockEngineManager.shared.ensureEngineReady(
             abpvn: s.abpvnEnabled,
+            adGuardBase: s.adGuardBaseEnabled,
             adGuardMobile: s.adGuardMobileEnabled,
             uBlockShield: s.uBlockShieldEnabled
         )
@@ -234,11 +259,30 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         guard let url = encodedUrl else { return }
 
         blockedCount = 0
+        lastLoadError = nil
+        hasFinishedMainLoad = false
+        mainLoadFinishedAt = .distantPast
         currentUrl = url.absoluteString
         lastUserTypedLoadAt = Date()
         lastUserTypedHost = (url.host ?? "").lowercased()
 
-        ensureWebView().load(URLRequest(url: url))
+        let s = AppSettingsStore.shared
+        if !AdBlockEngineManager.shared.isEngineReady {
+            AdBlockEngineManager.shared.loadCachedDatSyncIfNeeded(
+                abpvn: s.abpvnEnabled,
+                adGuardBase: s.adGuardBaseEnabled,
+                adGuardMobile: s.adGuardMobileEnabled,
+                uBlockShield: s.uBlockShieldEnabled
+            )
+        }
+        let wv = ensureWebView()
+        wv.stopLoading()
+        let targetWhitelisted = isHostWhitelisted(lastUserTypedHost)
+        if targetWhitelisted != activeRuleListsBypassedForWhitelist {
+            applyContentRuleLists(on: wv, overrideWhitelistCheck: targetWhitelisted)
+        }
+        installUserScripts(on: wv, forUrl: url, overrideWhitelistCheck: targetWhitelisted)
+        wv.load(URLRequest(url: url))
     }
 
     func goBack() {
@@ -252,6 +296,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     func reload() {
+        lastLoadError = nil
         _webView?.reload()
     }
 
@@ -259,6 +304,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         let s = AppSettingsStore.shared
         AdBlockEngineManager.shared.ensureEngineReady(
             abpvn: s.abpvnEnabled,
+            adGuardBase: s.adGuardBaseEnabled,
             adGuardMobile: s.adGuardMobileEnabled,
             uBlockShield: s.uBlockShieldEnabled
         )
@@ -524,13 +570,114 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         return gen
     }
 
-    private func installUserScripts(on targetWebView: WKWebView, overrideWhitelistCheck: Bool? = nil) {
+    private func buildDomainScopedScriptletJs(scriptlets: String, host: String) -> String {
+        let regDomain = AdBlockRules.registrableDomain(for: host)
+        guard let hostData = try? JSONSerialization.data(withJSONObject: [host, regDomain]),
+              let hostArr = String(data: hostData, encoding: .utf8) else {
+            return ""
+        }
+        return """
+        (function() {
+          var pair = \(hostArr);
+          var allowedHost = pair[0] || '';
+          var allowedReg = pair[1] || '';
+          var cur = (location.hostname || '').toLowerCase();
+          var matched = (allowedHost && (cur === allowedHost || cur.endsWith('.' + allowedHost)))
+            || (allowedReg && (cur === allowedReg || cur.endsWith('.' + allowedReg)));
+          if (!matched) return;
+          \(scriptlets)
+        })();
+        """
+    }
+
+    private func buildDocumentStartStyleScript(id: String, css: String) -> String? {
+        guard !css.isEmpty,
+              let idData = try? JSONSerialization.data(withJSONObject: [id]),
+              let cssData = try? JSONSerialization.data(withJSONObject: [css]),
+              let idArr = String(data: idData, encoding: .utf8),
+              let cssArr = String(data: cssData, encoding: .utf8) else {
+            return nil
+        }
+        return """
+        (function() {
+          var styleId = \(idArr)[0];
+          var cssText = \(cssArr)[0];
+          var observer = null;
+          function ensureStyle() {
+            var head = document.head;
+            if (!head) return false;
+            var el = document.getElementById(styleId);
+            if (!el) {
+              el = document.createElement('style');
+              el.id = styleId;
+              el.textContent = cssText;
+            }
+            if (el.parentNode !== head) {
+              head.appendChild(el);
+            }
+            if (observer) {
+              observer.disconnect();
+              observer = null;
+            }
+            return true;
+          }
+          if (!ensureStyle()) {
+            var root = document.documentElement;
+            if (root && typeof MutationObserver === 'function') {
+              observer = new MutationObserver(function() {
+                ensureStyle();
+              });
+              observer.observe(root, { childList: true });
+            }
+            document.addEventListener('DOMContentLoaded', ensureStyle, { once: true });
+          }
+        })();
+        """
+    }
+
+    private func installUserScripts(
+        on targetWebView: WKWebView,
+        forUrl targetUrl: URL? = nil,
+        overrideWhitelistCheck: Bool? = nil
+    ) {
         let ucc = targetWebView.configuration.userContentController
         ucc.removeAllUserScripts()
 
         let cfg = AppSettingsStore.shared
-        let whitelisted = overrideWhitelistCheck ?? isHostWhitelisted(currentPageHost(for: targetWebView))
+        let effectiveUrl = targetUrl ?? targetWebView.url ?? URL(string: currentUrl)
+        let host = (effectiveUrl?.host ?? "").lowercased()
+        installedUserScriptsHost = host
+        installedUserScriptsRevision = AdBlockEngineManager.shared.rulesRevision
+        installedUserScriptsHadEngineReady = AdBlockEngineManager.shared.isEngineReady
+
+        currentPageExceptions = []
+        currentPageGenericHide = false
+        currentPageDomainCss = ""
+
+        let whitelisted = overrideWhitelistCheck ?? isHostWhitelisted(host)
         if cfg.adBlockEnabled && !whitelisted {
+            if cfg.cosmeticCssEnabled,
+               let urlStr = effectiveUrl?.absoluteString,
+               !urlStr.isEmpty,
+               !host.isEmpty,
+               let cos = AdBlockEngineManager.shared.cosmeticResources(for: urlStr) {
+                currentPageExceptions = cos.exceptions
+                currentPageGenericHide = cos.generichide
+
+                if !cos.injectedScript.isEmpty {
+                    let scoped = buildDomainScopedScriptletJs(scriptlets: cos.injectedScript, host: host)
+                    if !scoped.isEmpty {
+                        ucc.addUserScript(WKUserScript(source: scoped, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+                    }
+                }
+
+                let css = buildCssBlocks(hideSelectors: cos.hideSelectors, proceduralCss: cos.proceduralCss)
+                currentPageDomainCss = css
+                if let styleJs = buildDocumentStartStyleScript(id: "tt-adblock-domain-css", css: css) {
+                    ucc.addUserScript(WKUserScript(source: styleJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                }
+            }
+
             let cosmeticJs = AdBlockRules.buildCosmeticScript(
                 blockPopups: cfg.mangaPopupEnabled,
                 hideEmptyAdBoxes: cfg.cosmeticCssEnabled
@@ -553,9 +700,12 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         let cfg = AppSettingsStore.shared
         let whitelisted = overrideWhitelistCheck ?? isHostWhitelisted(currentPageHost(for: targetWebView))
         activeRuleListsBypassedForWhitelist = whitelisted
-        guard cfg.adBlockEnabled, !whitelisted, let store = WKContentRuleListStore.default() else { return }
+        guard let store = WKContentRuleListStore.default() else { return }
+        AdBlockEngineManager.shared.purgeLegacyRuleLists(store: store)
+        guard cfg.adBlockEnabled, !whitelisted else { return }
 
         let abpvnEnabled = cfg.abpvnEnabled
+        let adGuardBaseEnabled = cfg.adGuardBaseEnabled
         let adGuardEnabled = cfg.adGuardMobileEnabled
         let uBlockEnabled = cfg.uBlockShieldEnabled
         let easyEnabled = cfg.easyListEnabled
@@ -625,6 +775,14 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
                 onCompiled: addRuleListIfCurrent
             )
         }
+        if adGuardBaseEnabled {
+            AdBlockEngineManager.shared.compileRuleLists(
+                forGroupId: "adguard_base",
+                store: store,
+                generationCheck: genCheck,
+                onCompiled: addRuleListIfCurrent
+            )
+        }
         if adGuardEnabled {
             AdBlockEngineManager.shared.compileRuleLists(
                 forGroupId: "adguard_mobile",
@@ -641,7 +799,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
                 onCompiled: addRuleListIfCurrent
             )
         }
-        if easyEnabled {
+        if easyEnabled && !adGuardBaseEnabled {
             installRuleList(identifier: "TruyenEasyListNetworkV3") {
                 (AdBlockRules.loadEasyListNetworkJson(), AdBlockRules.easyListJson)
             }
@@ -789,11 +947,20 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         hasFinishedMainLoad = false
-        currentPageExceptions = []
-        currentPageGenericHide = false
-        currentPageDomainCss = ""
+        lastLoadError = nil
         if let url = webView.url {
-            applyDomainCosmeticResources(on: webView, url: url)
+            let s = AppSettingsStore.shared
+            let host = (url.host ?? "").lowercased()
+            if s.adBlockEnabled && s.cosmeticCssEnabled && !isHostWhitelisted(host) {
+                if installedUserScriptsHost == host && !currentPageDomainCss.isEmpty {
+                    injectStyleTag(id: "tt-adblock-domain-css", css: currentPageDomainCss, append: false, into: webView)
+                } else if installedUserScriptsHost != host || currentPageDomainCss.isEmpty {
+                    currentPageExceptions = []
+                    currentPageGenericHide = false
+                    currentPageDomainCss = ""
+                    applyDomainCosmeticResources(on: webView, url: url)
+                }
+            }
         }
     }
 
@@ -814,12 +981,16 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         let nsErr = error as NSError
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        if (nsErr.domain == WKError.errorDomain || nsErr.domain == "WebKitErrorDomain") && nsErr.code == 102 { return }
+        lastLoadError = error.localizedDescription
         NSLog("WKWebView didFail: \(error.localizedDescription)")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let nsErr = error as NSError
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        if (nsErr.domain == WKError.errorDomain || nsErr.domain == "WebKitErrorDomain") && nsErr.code == 102 { return }
+        lastLoadError = error.localizedDescription
         NSLog("WKWebView didFailProvisionalNavigation: \(error.localizedDescription)")
     }
 
@@ -851,17 +1022,18 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         let isNewWindow = (navigationAction.targetFrame == nil)
 
+        let targetWhitelisted = isHostWhitelisted(targetHost)
         if isMainFrame {
-            let targetWhitelisted = isHostWhitelisted(targetHost)
             if targetWhitelisted {
+                if !activeRuleListsBypassedForWhitelist || targetHost != installedUserScriptsHost {
+                    installUserScripts(on: webView, forUrl: url, overrideWhitelistCheck: true)
+                }
                 if !activeRuleListsBypassedForWhitelist {
-                    installUserScripts(on: webView, overrideWhitelistCheck: true)
                     applyContentRuleLists(on: webView, overrideWhitelistCheck: true)
                 }
                 decisionHandler(.allow)
                 return
             } else if activeRuleListsBypassedForWhitelist {
-                installUserScripts(on: webView, overrideWhitelistCheck: false)
                 applyContentRuleLists(on: webView, overrideWhitelistCheck: false)
             }
         } else if isHostWhitelisted(sourceHost) {
@@ -901,6 +1073,18 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
             return
         }
 
+        if isMainFrame
+            && navigationAction.navigationType == .other
+            && Date().timeIntervalSince(lastUserTypedLoadAt) <= 2.5
+            && !lastUserTypedHost.isEmpty
+            && !sourceHost.isEmpty
+            && !targetHost.isEmpty
+            && AdBlockRules.registrableDomain(for: targetHost) == AdBlockRules.registrableDomain(for: sourceHost)
+            && AdBlockRules.registrableDomain(for: sourceHost) != AdBlockRules.registrableDomain(for: lastUserTypedHost) {
+            decisionHandler(.cancel)
+            return
+        }
+
         // Block unwanted same-tab cross-origin JS redirects (popunders / hijacks) after page load settles.
         if s.mangaPopupEnabled
             && isMainFrame
@@ -916,6 +1100,14 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
             blockedCount += 1
             decisionHandler(.cancel)
             return
+        }
+
+        if isMainFrame
+            && !targetHost.isEmpty
+            && (targetHost != installedUserScriptsHost
+                || AdBlockEngineManager.shared.rulesRevision != installedUserScriptsRevision
+                || (!installedUserScriptsHadEngineReady && AdBlockEngineManager.shared.isEngineReady)) {
+            installUserScripts(on: webView, forUrl: url, overrideWhitelistCheck: targetWhitelisted)
         }
 
         decisionHandler(.allow)

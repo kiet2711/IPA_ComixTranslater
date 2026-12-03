@@ -39,6 +39,7 @@
 		AB4000061CF9000F007C117D /* ublock_badware.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA4000061CF9000F007C117D /* ublock_badware.txt */; };
 		AB4000071CF9000F007C117D /* ublock_quickfixes.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA4000071CF9000F007C117D /* ublock_quickfixes.txt */; };
 		AB4000081CF9000F007C117D /* manga_vn_custom.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA4000081CF9000F007C117D /* manga_vn_custom.txt */; };
+		AB4000091CF9000F007C117D /* adguard_base.txt in Resources */ = {isa = PBXBuildFile; fileRef = AA4000091CF9000F007C117D /* adguard_base.txt */; };
 		AB1000261CF9000F007C117D /* OnnxMangaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000261CF9000F007C117D /* OnnxMangaModels.swift */; };
 		AB1000271CF9000F007C117D /* AppleTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1000271CF9000F007C117D /* AppleTranslationService.swift */; };
 		AB2000011CF9000F007C117D /* MangaOcrService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000011CF9000F007C117D /* MangaOcrService.swift */; };
@@ -125,6 +126,7 @@
 		AA4000061CF9000F007C117D /* ublock_badware.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = AdBlockLists/ublock_badware.txt; sourceTree = "<group>"; };
 		AA4000071CF9000F007C117D /* ublock_quickfixes.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = AdBlockLists/ublock_quickfixes.txt; sourceTree = "<group>"; };
 		AA4000081CF9000F007C117D /* manga_vn_custom.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = AdBlockLists/manga_vn_custom.txt; sourceTree = "<group>"; };
+		AA4000091CF9000F007C117D /* adguard_base.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = AdBlockLists/adguard_base.txt; sourceTree = "<group>"; };
 		AA1000261CF9000F007C117D /* OnnxMangaModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnnxMangaModels.swift; sourceTree = "<group>"; };
 		AA1000271CF9000F007C117D /* AppleTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTranslationService.swift; sourceTree = "<group>"; };
 		AA2000011CF9000F007C117D /* MangaOcrService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MangaOcrService.swift; sourceTree = "<group>"; };
@@ -230,6 +232,7 @@
 				AA4000061CF9000F007C117D /* ublock_badware.txt */,
 				AA4000071CF9000F007C117D /* ublock_quickfixes.txt */,
 				AA4000081CF9000F007C117D /* manga_vn_custom.txt */,
+				AA4000091CF9000F007C117D /* adguard_base.txt */,
 				AA1000261CF9000F007C117D /* OnnxMangaModels.swift */,
 				AA1000271CF9000F007C117D /* AppleTranslationService.swift */,
 			);
@@ -386,6 +389,7 @@
 				AB4000061CF9000F007C117D /* ublock_badware.txt in Resources */,
 				AB4000071CF9000F007C117D /* ublock_quickfixes.txt in Resources */,
 				AB4000081CF9000F007C117D /* manga_vn_custom.txt in Resources */,
+				AB4000091CF9000F007C117D /* adguard_base.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

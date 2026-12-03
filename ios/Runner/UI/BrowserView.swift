@@ -77,6 +77,11 @@ struct BrowserView: View {
         .onChange(of: hasLoadedPage) { _, loaded in
             isBrowserImmersive = loaded
         }
+        .onChange(of: webController.lastLoadError) { _, err in
+            if let err, !err.isEmpty {
+                showToast("Không tải được trang: \(err)")
+            }
+        }
         .sheet(isPresented: $showAdBlockSheet) {
             AdBlockSheetView(
                 settings: settings,

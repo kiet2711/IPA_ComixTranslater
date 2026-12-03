@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import UIKit
 import Vision
@@ -1018,5 +1019,315 @@ class RunnerTests: XCTestCase {
         wait(for: [exp], timeout: 15.0)
         XCTAssertGreaterThanOrEqual(spy.blockedEvents, 2, "window.open + synthetic anchor + transparent overlay should emit adBlocked bridge events")
         withExtendedLifetime((webView, navDelegate, spy)) {}
+    }
+
+    @MainActor
+    func testRawkumaDgaInlineScriptAndFakePushModalBlockedAtDocumentStart() throws {
+        let mgr = AdBlockEngineManager.shared
+        let ok = mgr.loadOrBuildEngineSync(
+            abpvn: true,
+            adGuardBase: true,
+            adGuardMobile: true,
+            uBlockShield: true,
+            signatureKey: "xctest-rawkuma"
+        )
+        XCTAssertTrue(ok, "Engine must initialize with adguard_base enabled")
+
+        let rawkumaChapter = URL(string: "https://rawkuma.net/manga/test/chapter-1/")!
+        let bn1 = URL(string: "https://detoxifylagoonsnugness.com/bn.js")!
+        let bn2 = URL(string: "https://randomdga.com/bn.js")!
+
+        XCTAssertTrue(mgr.shouldBlockRequest(url: bn1.absoluteString, sourceUrl: rawkumaChapter.absoluteString, resourceType: "script"))
+        XCTAssertTrue(mgr.shouldBlockRequest(url: bn2.absoluteString, sourceUrl: rawkumaChapter.absoluteString, resourceType: "script"))
+
+        let cos = try XCTUnwrap(mgr.cosmeticResources(for: rawkumaChapter.absoluteString))
+        XCTAssertTrue(cos.injectedScript.contains("abortCurrentScript"), "Expected abortCurrentScript in: \(cos.injectedScript)")
+        XCTAssertTrue(cos.injectedScript.contains("DOMTokenList:"), "Expected DOMTokenList acs invocation")
+        XCTAssertTrue(cos.injectedScript.contains("WebAssembly"), "Expected WebAssembly acs invocation")
+        XCTAssertTrue(cos.injectedScript.contains("__ttAcsHooks_"), "Expected chained hook array in abortCurrentScript")
+
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        let cbExp = expectation(description: "Compile adguard_base WKContentRuleList shards")
+        var compiledBaseCount = 0
+        mgr.compileRuleLists(
+            forGroupId: "adguard_base",
+            store: store,
+            generationCheck: { true },
+            onCompiled: { _ in
+                compiledBaseCount += 1
+                if compiledBaseCount == 1 {
+                    cbExp.fulfill()
+                }
+            }
+        )
+        wait(for: [cbExp], timeout: 30.0)
+        XCTAssertGreaterThanOrEqual(compiledBaseCount, 1, "adguard_base should compile cleanly into WKContentRuleList")
+
+        final class RawkumaSpy: NSObject, WKScriptMessageHandler {
+            var blockedCount = 0
+            func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                if let body = message.body as? [String: Any], (body["type"] as? String) == "adBlocked" {
+                    blockedCount += body["count"] as? Int ?? 1
+                }
+            }
+        }
+
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        let spy = RawkumaSpy()
+        ucc.add(spy, name: "mangaBridge")
+        // Install exact .atDocumentStart order: domain scriptlets first, then popup/cosmetic shield.
+        ucc.addUserScript(WKUserScript(source: cos.injectedScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(
+            source: AdBlockRules.buildCosmeticScript(blockPopups: true, hideEmptyAdBoxes: true),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
+        config.userContentController = ucc
+
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let navDelegate = TestWebNavDelegate()
+        webView.navigationDelegate = navDelegate
+
+        let pageExp = expectation(description: "Verify DGA inline abort, fake push modal removal, and form submit block")
+        navDelegate.onFinish = {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                let js = """
+                const frm = document.createElement('form');
+                frm.action = 'https://evil-pop.com/push';
+                frm.target = '_blank';
+                document.body.appendChild(frm);
+                frm.submit();
+                const fakeModal = document.getElementById('FakePushModal');
+                const mangaEl = document.getElementById('MangaPanel');
+                return {
+                  dgaSurvived: Boolean(window.__dgaInlineSurvived),
+                  fakeModalDisplay: getComputedStyle(fakeModal).display,
+                  mangaDisplay: getComputedStyle(mangaEl).display
+                };
+                """
+                webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
+                    switch result {
+                    case .failure(let err):
+                        XCTFail("JS check failed: \(err.localizedDescription)")
+                    case .success(let val):
+                        let dict = val as? [String: Any]
+                        XCTAssertEqual(dict?["dgaSurvived"] as? Bool, false, "Inline DGA script containing DOMTokenList: + document.createElement must be aborted synchronously")
+                        XCTAssertEqual(dict?["fakeModalDisplay"] as? String, "none", "Fake Mobile Safari / E-CAPTCHA modal must be hidden")
+                        XCTAssertEqual(dict?["mangaDisplay"] as? String, "block", "Comic panel must stay visible")
+                    }
+                    pageExp.fulfill()
+                }
+            }
+        }
+
+        let html = """
+        <!doctype html>
+        <html>
+          <head><title>RawkumaTest</title></head>
+          <body>
+            <script type="application/javascript">var m={DOMTokenList:1}; var x=document.createElement('div'); window.__dgaInlineSurvived=true;</script>
+            <div id="FakePushModal" style="position:fixed;left:0;top:200px;width:390px;height:260px;z-index:2147483647;background:#000;color:#fff;">Mobile Safari Quyền riêng tư Chú ý! Trang web này không nằm trong hệ thống thông báo của Mobile Safari. E-CAPTCHA</div>
+            <div id="MangaPanel" style="width:360px;height:520px;display:block;">MANGA</div>
+          </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: rawkumaChapter)
+        wait(for: [pageExp], timeout: 15.0)
+        XCTAssertGreaterThanOrEqual(spy.blockedCount, 2, "Should record blocked DGA abort, fake push overlay, and blank-target form submit")
+        withExtendedLifetime((webView, navDelegate, spy)) {}
+
+        // Also verify on iOS 26 WebKit that mutating WKUserContentController inside decidePolicyFor applies atDocumentStart for that navigation.
+        final class DecidePolicyInjectorDelegate: NSObject, WKNavigationDelegate {
+            let ucc: WKUserContentController
+            var onFinish: ((WKWebView) -> Void)?
+            init(ucc: WKUserContentController) { self.ucc = ucc }
+            func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+                ucc.removeAllUserScripts()
+                ucc.addUserScript(WKUserScript(
+                    source: "window.__ttDecidePolicyInjected = true;",
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false
+                ))
+                decisionHandler(.allow)
+            }
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?(webView)
+            }
+        }
+
+        let listener = try NWListener(using: .tcp, on: .any)
+        let serverReady = expectation(description: "Loopback HTTP listener ready")
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { serverReady.fulfill() }
+        }
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: .global())
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                let body = "<!doctype html><html><body><script>window.__seenAtInline = Boolean(window.__ttDecidePolicyInjected);</script></body></html>"
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+        listener.start(queue: .global())
+        wait(for: [serverReady], timeout: 5.0)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        defer { listener.cancel() }
+
+        let navCfg = WKWebViewConfiguration()
+        let navUcc = WKUserContentController()
+        navCfg.userContentController = navUcc
+        let navWv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: navCfg)
+        let dpDelegate = DecidePolicyInjectorDelegate(ucc: navUcc)
+        navWv.navigationDelegate = dpDelegate
+
+        let navExp = expectation(description: "Verify decidePolicyFor atDocumentStart injection")
+        dpDelegate.onFinish = { wv in
+            wv.evaluateJavaScript("Boolean(window.__seenAtInline)") { val, _ in
+                XCTAssertEqual(val as? Bool, true, "WKUserScript added inside decidePolicyFor must run before inline <script> on iOS")
+                navExp.fulfill()
+            }
+        }
+        navWv.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+        wait(for: [navExp], timeout: 10.0)
+        withExtendedLifetime((navWv, dpDelegate)) {}
+    }
+
+    @MainActor
+    func testLiveMangaWebViewControllerLoadsMultipleSitesCleanly() throws {
+        let s = AppSettingsStore.shared
+        let prevAdBlock = s.adBlockEnabled
+        let prevAbpvn = s.abpvnEnabled
+        let prevAdGuardBase = s.adGuardBaseEnabled
+        let prevAdGuardMobile = s.adGuardMobileEnabled
+        let prevUBlock = s.uBlockShieldEnabled
+        let prevEasy = s.easyListEnabled
+        let prevPopup = s.mangaPopupEnabled
+        let prevCosmetic = s.cosmeticCssEnabled
+        let prevWhitelist = s.adBlockWhitelistedDomains
+        defer {
+            s.adBlockEnabled = prevAdBlock
+            s.abpvnEnabled = prevAbpvn
+            s.adGuardBaseEnabled = prevAdGuardBase
+            s.adGuardMobileEnabled = prevAdGuardMobile
+            s.uBlockShieldEnabled = prevUBlock
+            s.easyListEnabled = prevEasy
+            s.mangaPopupEnabled = prevPopup
+            s.cosmeticCssEnabled = prevCosmetic
+            s.adBlockWhitelistedDomains = prevWhitelist
+        }
+
+        s.adBlockEnabled = true
+        s.abpvnEnabled = true
+        s.adGuardBaseEnabled = true
+        s.adGuardMobileEnabled = true
+        s.uBlockShieldEnabled = true
+        s.easyListEnabled = true
+        s.mangaPopupEnabled = true
+        s.cosmeticCssEnabled = true
+        s.adBlockWhitelistedDomains = []
+
+        let mgr = AdBlockEngineManager.shared
+        XCTAssertTrue(
+            mgr.loadOrBuildEngineSync(
+                abpvn: true,
+                adGuardBase: true,
+                adGuardMobile: true,
+                uBlockShield: true,
+                signatureKey: "xctest-live-all"
+            ),
+            "Full AdBlock engine must initialize cleanly"
+        )
+
+        // Verify all 4 Rust filter groups build pure network-only WebKit shards (no css-display-none bloat).
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        for groupId in ["abpvn", "adguard_base", "adguard_mobile", "ublock_shield"] {
+            let (_, shards) = mgr.buildContentBlockingShards(forGroupId: groupId)
+            XCTAssertFalse(shards.isEmpty, "\(groupId) must emit at least one network shard")
+            for shardJson in shards {
+                XCTAssertFalse(shardJson.contains("\"css-display-none\""), "\(groupId) shard must omit css-display-none rules")
+            }
+            let compExp = expectation(description: "Compile network-only \(groupId) shards")
+            var compiledCount = 0
+            mgr.compileRuleLists(
+                forGroupId: groupId,
+                store: store,
+                generationCheck: { true },
+                onCompiled: { _ in
+                    compiledCount += 1
+                    if compiledCount == shards.count {
+                        compExp.fulfill()
+                    }
+                }
+            )
+            wait(for: [compExp], timeout: 30.0)
+        }
+
+        let mvc = MangaWebViewController()
+        let wv = mvc.ensureWebView()
+        wv.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+
+        let targets: [(url: String, hostSubstr: String, minBodyLen: Int)] = [
+            ("https://comix.to/", "comix.to", 500),
+            ("https://rawkuma.net/", "rawkuma.net", 500),
+            ("https://www.google.com/", "google.com", 100),
+            ("https://comic.naver.com/webtoon", "comic.naver.com", 100),
+            ("https://example.com/", "example.com", 50),
+        ]
+
+        for target in targets {
+            mvc.loadUrl(target.url)
+
+            let deadline = Date().addingTimeInterval(25.0)
+            var loadedHostOk = false
+            while Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                if let err = mvc.lastLoadError {
+                    XCTFail("Navigation error while loading \(target.url): \(err)")
+                    break
+                }
+                let host = (wv.url?.host ?? "").lowercased()
+                if host.contains(target.hostSubstr), !wv.isLoading, wv.estimatedProgress >= 0.99 {
+                    loadedHostOk = true
+                    break
+                }
+            }
+            XCTAssertTrue(
+                loadedHostOk,
+                "Timed out waiting for \(target.url); cur=\(wv.url?.absoluteString ?? "nil") prog=\(wv.estimatedProgress) loading=\(wv.isLoading) err=\(mvc.lastLoadError ?? "nil")"
+            )
+            XCTAssertNil(mvc.lastLoadError, "Expected no load error for \(target.url)")
+
+            var bodyLen = 0
+            var bodyDisp = ""
+            var readyState = ""
+            let jsDeadline = Date().addingTimeInterval(8.0)
+            while Date() < jsDeadline {
+                let evalExp = expectation(description: "Inspect DOM for \(target.url)")
+                wv.evaluateJavaScript("JSON.stringify({ready: document.readyState, len: document.body ? document.body.innerText.trim().length : 0, disp: document.body ? getComputedStyle(document.body).display : 'none'})") { val, _ in
+                    if let s = val as? String,
+                       let data = s.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        readyState = obj["ready"] as? String ?? ""
+                        bodyLen = obj["len"] as? Int ?? 0
+                        bodyDisp = obj["disp"] as? String ?? ""
+                    }
+                    evalExp.fulfill()
+                }
+                wait(for: [evalExp], timeout: 5.0)
+                if readyState == "complete" && bodyLen > target.minBodyLen && bodyDisp != "none" {
+                    break
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            }
+
+            XCTAssertGreaterThan(bodyLen, target.minBodyLen, "\(target.url) rendered blank/insufficient body (\(bodyLen) chars, ready=\(readyState))")
+            XCTAssertNotEqual(bodyDisp, "none", "\(target.url) body display must not be hidden")
+        }
+
+        withExtendedLifetime(mvc) {}
     }
 }
