@@ -736,6 +736,10 @@ struct AboutAndModelsView: View {
         ("AOT Inpainting", "MIT"),
         ("MI-GAN", "MIT"),
         ("Rust manga_core (FFI Stitch/DB/Diffusion)", "MIT"),
+        ("Brave adblock-rust", "MPL-2.0"),
+        ("ABPVN Filter List", "Open Source"),
+        ("AdGuard Filters", "GPL-3.0"),
+        ("uBlock Origin Filters", "GPL-3.0"),
         ("EasyList", "CC BY-SA 3.0"),
     ]
 

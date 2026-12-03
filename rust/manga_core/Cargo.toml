@@ -7,8 +7,14 @@ edition = "2021"
 name = "manga_core"
 crate-type = ["staticlib", "rlib"]
 
+[dependencies]
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
+serde_json = "1"
+base64 = "0.22"
+
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = "debuginfo"

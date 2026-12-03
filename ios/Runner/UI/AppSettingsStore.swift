@@ -497,6 +497,15 @@ final class AppSettingsStore {
     var adBlockEnabled: Bool = true {
         didSet { defaults.set(adBlockEnabled, forKey: "tt_adblock") }
     }
+    var abpvnEnabled: Bool = true {
+        didSet { defaults.set(abpvnEnabled, forKey: "tt_ad_abpvn") }
+    }
+    var adGuardMobileEnabled: Bool = true {
+        didSet { defaults.set(adGuardMobileEnabled, forKey: "tt_ad_adguard_mobile") }
+    }
+    var uBlockShieldEnabled: Bool = true {
+        didSet { defaults.set(uBlockShieldEnabled, forKey: "tt_ad_ublock") }
+    }
     var easyListEnabled: Bool = true {
         didSet { defaults.set(easyListEnabled, forKey: "tt_ad_easylist") }
     }
@@ -505,6 +514,37 @@ final class AppSettingsStore {
     }
     var cosmeticCssEnabled: Bool = true {
         didSet { defaults.set(cosmeticCssEnabled, forKey: "tt_ad_cosmetic") }
+    }
+    var adBlockWhitelistedDomains: Set<String> = [] {
+        didSet {
+            defaults.set(Array(adBlockWhitelistedDomains).sorted(), forKey: "tt_ad_whitelist")
+        }
+    }
+    var adBlockLastUpdatedAt: Date? = nil {
+        didSet {
+            if let adBlockLastUpdatedAt {
+                defaults.set(adBlockLastUpdatedAt.timeIntervalSince1970, forKey: "tt_ad_last_updated")
+            } else {
+                defaults.removeObject(forKey: "tt_ad_last_updated")
+            }
+        }
+    }
+
+    func isDomainWhitelisted(_ host: String) -> Bool {
+        let domain = AdBlockRules.registrableDomain(for: host)
+        guard !domain.isEmpty else { return false }
+        return adBlockWhitelistedDomains.contains(domain) || adBlockWhitelistedDomains.contains(host.lowercased())
+    }
+
+    func toggleDomainWhitelist(_ host: String) {
+        let domain = AdBlockRules.registrableDomain(for: host)
+        let key = domain.isEmpty ? host.lowercased() : domain
+        guard !key.isEmpty else { return }
+        if adBlockWhitelistedDomains.contains(key) {
+            adBlockWhitelistedDomains.remove(key)
+        } else {
+            adBlockWhitelistedDomains.insert(key)
+        }
     }
 
     var translationStyle: String = "Tự nhiên (Truyện tranh)" {
@@ -550,24 +590,45 @@ final class AppSettingsStore {
     var adBlockLists: [AdBlockListOption] {
         [
             AdBlockListOption(
+                id: "abpvn",
+                title: "ABPVN (Việt Nam & Nhà cái)",
+                subtitle: "Bộ lọc tiếng Việt tương tự Cốc Cốc: chặn nhà cái, Shopee/Lazada & banner truyện VN",
+                ruleCount: "ABPVN + VN",
+                enabled: abpvnEnabled
+            ),
+            AdBlockListOption(
+                id: "adguard_mobile",
+                title: "AdGuard Mobile & Popups",
+                subtitle: "Chặn quảng cáo di động, pop-up nổi và lớp phủ gây phiền trên mobile",
+                ruleCount: "33.000+ luật",
+                enabled: adGuardMobileEnabled
+            ),
+            AdBlockListOption(
+                id: "ublock_shield",
+                title: "uBlock Origin Shield & Badware",
+                subtitle: "Vô hiệu hóa script popunder, mã độc & anti-adblock theo từng tên miền",
+                ruleCount: "18.000+ luật",
+                enabled: uBlockShieldEnabled
+            ),
+            AdBlockListOption(
                 id: "easylist",
-                title: "EasyList (iOS JSON)",
-                subtitle: "Bộ lọc 45.000 luật mạng CC BY-SA 3.0 biên dịch vào Safari WebKit",
+                title: "EasyList Global (WebKit)",
+                subtitle: "Bộ lọc 45.000 luật mạng quốc tế CC BY-SA 3.0 chạy trực tiếp trong WebKit",
                 ruleCount: "45.000 luật",
                 enabled: easyListEnabled
             ),
             AdBlockListOption(
                 id: "manga_popup",
-                title: "Chặn Pop-up & Redirect trang truyện",
-                subtitle: "Ngăn window.open và chuyển hướng sang tab quảng cáo",
+                title: "Khiên Pop-up, Redirect & Deep-link",
+                subtitle: "Chặn cướp cú chạm, mở app ngoài (Shopee/App Store) & nhảy tab ngầm",
                 ruleCount: "Chặn popunder",
                 enabled: mangaPopupEnabled
             ),
             AdBlockListOption(
                 id: "cosmetic",
-                title: "Cosmetic CSS Filter",
-                subtitle: "Ẩn khung quảng cáo trống & banner nổi trên trang",
-                ruleCount: "CSS Hider",
+                title: "Cosmetic CSS & Scriptlets (Rust)",
+                subtitle: "Ẩn khung GIF/banner trống theo domain & tiêm script vô hiệu hóa popunder",
+                ruleCount: "CSS + JS",
                 enabled: cosmeticCssEnabled
             ),
         ]
@@ -575,6 +636,9 @@ final class AppSettingsStore {
 
     func setAdBlockListEnabled(_ id: String, _ enabled: Bool) {
         switch id {
+        case "abpvn": abpvnEnabled = enabled
+        case "adguard_mobile": adGuardMobileEnabled = enabled
+        case "ublock_shield": uBlockShieldEnabled = enabled
         case "easylist": easyListEnabled = enabled
         case "manga_popup": mangaPopupEnabled = enabled
         case "cosmetic": cosmeticCssEnabled = enabled
@@ -658,6 +722,15 @@ final class AppSettingsStore {
         if defaults.object(forKey: "tt_adblock") != nil {
             adBlockEnabled = defaults.bool(forKey: "tt_adblock")
         }
+        if defaults.object(forKey: "tt_ad_abpvn") != nil {
+            abpvnEnabled = defaults.bool(forKey: "tt_ad_abpvn")
+        }
+        if defaults.object(forKey: "tt_ad_adguard_mobile") != nil {
+            adGuardMobileEnabled = defaults.bool(forKey: "tt_ad_adguard_mobile")
+        }
+        if defaults.object(forKey: "tt_ad_ublock") != nil {
+            uBlockShieldEnabled = defaults.bool(forKey: "tt_ad_ublock")
+        }
         if defaults.object(forKey: "tt_ad_easylist") != nil {
             easyListEnabled = defaults.bool(forKey: "tt_ad_easylist")
         }
@@ -666,6 +739,15 @@ final class AppSettingsStore {
         }
         if defaults.object(forKey: "tt_ad_cosmetic") != nil {
             cosmeticCssEnabled = defaults.bool(forKey: "tt_ad_cosmetic")
+        }
+        if let wl = defaults.stringArray(forKey: "tt_ad_whitelist") {
+            adBlockWhitelistedDomains = Set(wl.map { $0.lowercased() }.filter { !$0.isEmpty })
+        }
+        if defaults.object(forKey: "tt_ad_last_updated") != nil {
+            let ts = defaults.double(forKey: "tt_ad_last_updated")
+            if ts > 0 {
+                adBlockLastUpdatedAt = Date(timeIntervalSince1970: ts)
+            }
         }
         if let histData = defaults.data(forKey: "tt_recent_history"),
            let decoded = try? JSONDecoder().decode([SitePreset].self, from: histData) {

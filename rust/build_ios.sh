@@ -13,8 +13,8 @@ echo "Using cargo: $(command -v cargo) ($(cargo --version))"
 
 cd "$CRATE_DIR"
 
-cargo build --release --target aarch64-apple-ios
-cargo build --release --target x86_64-apple-ios
+cargo rustc --release --lib --crate-type staticlib --target aarch64-apple-ios
+cargo rustc --release --lib --crate-type staticlib --target x86_64-apple-ios
 
 rm -rf "$OUT_XCFW"
 mkdir -p "$(dirname "$OUT_XCFW")"

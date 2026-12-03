@@ -1,0 +1,118 @@
+! Title: Manga VN & Popunder Shield (TruyenTranslator Custom)
+! Description: Chặn quảng cáo chuyển hướng Shopee/Lazada, nhà cái, popunder & lớp phủ trên web đọc truyện.
+! Version: 1.0.0
+
+! --- Affiliate / E-commerce & App Store Hijacks (Third-party only) ---
+||shp.ee^$third-party
+||shope.ee^$third-party
+||s.shopee.vn^$third-party
+||shopee.vn/universal-link$third-party
+||c.lazada.vn^$third-party
+||s.lazada.vn^$third-party
+||lazada.vn/wow^$third-party
+||go.isclix.com^$third-party
+||fast.accesstrade.com.vn^$third-party
+||click.accesstrade.vn^$third-party
+||track.accesstrade.vn^$third-party
+||apps.apple.com^$third-party,popup
+||itunes.apple.com^$third-party,popup
+
+! --- Major Manga Popunder / Push / Redirect Networks ---
+||doubleclick.net^$third-party
+||googlesyndication.com^$third-party
+||googleadservices.com^$third-party
+||monetag.com^$third-party
+||monetag.com^$popup
+||alwingulla.com^$third-party
+||alwingulla.com^$popup
+||glorycat.com^$third-party
+||glorycat.com^$popup
+||waytogrow.eu^$third-party
+||acint.net^$third-party
+||admaven.com^$third-party
+||admaven.com^$popup
+||betteradsystem.com^$third-party
+||betteradsystem.com^$popup
+||adtng.com^$third-party
+||adtng.com^$popup
+||bidgear.com^$third-party
+||bidgear.com^$popup
+||galaksion.com^$third-party
+||galaksion.com^$popup
+||richpush.co^$third-party
+||richpush.co^$popup
+||clickadu.com^$third-party
+||clickadu.com^$popup
+||hilltopads.net^$third-party
+||hilltopads.net^$popup
+||adsterra.com^$third-party
+||adsterra.com^$popup
+||highperformanceformat.com^$third-party
+||profitabledisplaycontent.com^$third-party
+||effectivegatecpm.com^$third-party
+||acscdn.com^$third-party
+||popads.net^$third-party
+||popads.net^$popup
+||popcash.net^$third-party
+||popcash.net^$popup
+||propellerads.com^$third-party
+||propellerads.com^$popup
+||propu.sh^$third-party
+||propu.sh^$popup
+||onclickads.net^$third-party
+||onclickads.net^$popup
+||exoclick.com^$third-party
+||exosrv.com^$third-party
+||realsrv.com^$third-party
+||tsyndicate.com^$third-party
+||magsrv.com^$third-party
+||juicyads.com^$third-party
+||trafficjunky.net^$third-party
+||mgid.com^$third-party
+||adskeeper.com^$third-party
+||adskeeper.co.uk^$third-party
+
+! --- Common Vietnamese Betting / Scam Popunder Domains ---
+||789bet^$popup
+||fb88^$popup
+||jun88^$popup
+||hi88^$popup
+||new88^$popup
+||mb66^$popup
+||shbet^$popup
+||okvip^$popup
+||kubet^$popup
+||qh88^$popup
+||win88^$popup
+||sunwin^$popup
+||go88^$popup
+||hitclub^$popup
+||b52^$popup
+||iwin^$popup
+||rikvip^$popup
+
+! --- Safe Vietnamese Manga Banner / Floating Footer Hiders (No comic images hidden) ---
+##div[id^="banner_ads"]
+##div[id^="ads_floating"]
+##div[class*="banner-nhacai"]
+##div[class*="ads-nhacai"]
+##div[class*="catfish"]
+##.catfish-bottom
+##.catfish-top
+##.ads-catfish
+##.floating-banner-ads
+##a[href*="shp.ee"]
+##a[href*="shope.ee"]
+##a[href*="s.shopee.vn"]
+##a[href*="c.lazada.vn"]
+##a[href*="s.lazada.vn"]
+##a[href*="go.isclix.com"]
+##a[href*="789bet"] > img
+##a[href*="fb88"] > img
+##a[href*="jun88"] > img
+##a[href*="okvip"] > img
+##a[href*="kubet"] > img
+##a[href*="new88"] > img
+##a[href*="hi88"] > img
+##a[href*="mb66"] > img
+##a[href*="shbet"] > img

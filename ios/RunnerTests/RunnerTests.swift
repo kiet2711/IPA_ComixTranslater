@@ -863,4 +863,160 @@ class RunnerTests: XCTestCase {
         XCTAssertTrue(combined.contains("SOMETHING") || combined.contains("STILL"), "Missing middle bubble text in: \(combined)")
         XCTAssertTrue(combined.contains("OKAY"), "Missing bottom bubble text in: \(combined)")
     }
+
+    @MainActor
+    func testAdBlockRustEngineABPVNCosmeticAndScriptlets() throws {
+        let mgr = AdBlockEngineManager.shared
+        let ok = mgr.loadOrBuildEngineSync(
+            abpvn: true,
+            adGuardMobile: true,
+            uBlockShield: true,
+            signatureKey: "xctest-full"
+        )
+        XCTAssertTrue(ok, "adblock-rust engine must initialize from bundled ABPVN/AdGuard/uBlock lists")
+        XCTAssertGreaterThan(mgr.activeListCount, 5)
+        XCTAssertGreaterThan(mgr.totalRawRuleLines, 30_000)
+
+        let mangaPage = URL(string: "https://nettruyen.com/truyen-tranh/chapter-1")!
+        let popAdsUrl = URL(string: "https://popads.net/pop.js")!
+        let shpUrl = URL(string: "https://shp.ee/abc123")!
+        let googAdUrl = URL(string: "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")!
+        let hqqPopupUrl = URL(string: "https://hqq.to/e/12345")!
+        let normalChapterUrl = URL(string: "https://mangadex.org/chapter/1")!
+        let normalImageUrl = URL(string: "https://uploads.mangadex.org/data/abc/1.jpg")!
+
+        XCTAssertTrue(mgr.shouldBlockNavigation(url: popAdsUrl, sourceUrl: mangaPage, isNewWindow: true, isMainFrame: true))
+        XCTAssertTrue(mgr.shouldBlockNavigation(url: shpUrl, sourceUrl: mangaPage, isNewWindow: false, isMainFrame: true))
+        XCTAssertTrue(mgr.shouldBlockRequest(url: googAdUrl.absoluteString, sourceUrl: mangaPage.absoluteString, resourceType: "script"))
+        XCTAssertTrue(mgr.shouldBlockNavigation(url: hqqPopupUrl, sourceUrl: mangaPage, isNewWindow: true, isMainFrame: true))
+
+        XCTAssertFalse(mgr.shouldBlockNavigation(url: normalChapterUrl, sourceUrl: nil, isNewWindow: false, isMainFrame: true))
+        XCTAssertFalse(mgr.shouldBlockRequest(url: normalImageUrl.absoluteString, sourceUrl: normalChapterUrl.absoluteString, resourceType: "image"))
+
+        // Verify per-domain cosmetic CSS & scriptlets from ABPVN.
+        let cos24h = try XCTUnwrap(mgr.cosmeticResources(for: "https://24h.com.vn/"))
+        XCTAssertTrue(cos24h.hideSelectors.contains("#background_bg_link") || cos24h.hideSelectors.contains(".adv-24h-mid"))
+
+        let cosAnime = try XCTUnwrap(mgr.cosmeticResources(for: "https://animehay17.site/watch/1"))
+        XCTAssertTrue(cosAnime.injectedScript.contains("abortOnPropertyRead"), "Expected ABPVN +js(aopr, ...) scriptlet in: \(cosAnime.injectedScript)")
+
+        // Verify .dat serialize/deserialize cache reload succeeds cleanly.
+        let reloaded = mgr.loadOrBuildEngineSync(
+            abpvn: true,
+            adGuardMobile: true,
+            uBlockShield: true,
+            signatureKey: "xctest-full"
+        )
+        XCTAssertTrue(reloaded)
+        XCTAssertTrue(mgr.shouldBlockNavigation(url: shpUrl, sourceUrl: mangaPage, isNewWindow: true, isMainFrame: true))
+
+        // Compile converted shards for ABPVN, AdGuard Mobile, and uBlock into real WebKit WKContentRuleListStore.
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        for groupId in ["abpvn", "adguard_mobile", "ublock_shield"] {
+            let exp = expectation(description: "Compile \(groupId) WKContentRuleList shards")
+            var compiledCount = 0
+            mgr.compileRuleLists(
+                forGroupId: groupId,
+                store: store,
+                generationCheck: { true },
+                onCompiled: { _ in
+                    compiledCount += 1
+                    if compiledCount == 1 {
+                        exp.fulfill()
+                    }
+                }
+            )
+            wait(for: [exp], timeout: 30.0)
+            XCTAssertGreaterThanOrEqual(compiledCount, 1, "\(groupId) should compile cleanly into WKContentRuleList")
+        }
+    }
+
+    @MainActor
+    func testHardenedPopupRedirectAndDeepLinkShield() throws {
+        XCTAssertTrue(AdBlockRules.isBlockedExternalScheme(URL(string: "shopee://home")!))
+        XCTAssertTrue(AdBlockRules.isBlockedExternalScheme(URL(string: "lazada://item")!))
+        XCTAssertTrue(AdBlockRules.isBlockedExternalScheme(URL(string: "itms-apps://itunes.apple.com/app/id123")!))
+        XCTAssertFalse(AdBlockRules.isBlockedExternalScheme(URL(string: "https://mangadex.org/title/1")!))
+        XCTAssertFalse(AdBlockRules.isBlockedExternalScheme(URL(string: "about:blank")!))
+
+        XCTAssertTrue(AdBlockRules.isAffiliateOrStoreHijackUrl(URL(string: "https://apps.apple.com/app/id999")!, sourceHost: "nettruyen.com"))
+        XCTAssertTrue(AdBlockRules.isAffiliateOrStoreHijackUrl(URL(string: "https://shp.ee/xyz")!, sourceHost: "truyenqq.vn"))
+        XCTAssertTrue(AdBlockRules.isAffiliateOrStoreHijackUrl(URL(string: "https://s.shopee.vn/foo")!, sourceHost: "cmanga.vn"))
+        XCTAssertFalse(AdBlockRules.isAffiliateOrStoreHijackUrl(URL(string: "https://cdn.nettruyen.com.vn/1.jpg")!, sourceHost: "www.nettruyen.com.vn"))
+
+        XCTAssertEqual(AdBlockRules.registrableDomain(for: "cdn.nettruyen.com.vn"), "nettruyen.com.vn")
+        XCTAssertEqual(AdBlockRules.registrableDomain(for: "m.youtube.com"), "youtube.com")
+
+        final class BridgeSpy: NSObject, WKScriptMessageHandler {
+            var blockedEvents = 0
+            func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                if let body = message.body as? [String: Any], (body["type"] as? String) == "adBlocked" {
+                    blockedEvents += body["count"] as? Int ?? 1
+                }
+            }
+        }
+
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        let spy = BridgeSpy()
+        ucc.add(spy, name: "mangaBridge")
+        let script = AdBlockRules.buildCosmeticScript(blockPopups: true, hideEmptyAdBoxes: true)
+        ucc.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController = ucc
+
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let navDelegate = TestWebNavDelegate()
+        webView.navigationDelegate = navDelegate
+
+        let exp = expectation(description: "Verify popup, anchor click, overlay trap, and manga panel in WKWebView")
+        navDelegate.onFinish = {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                let js = """
+                const popWin = window.open('https://evil-pop.com/offer', '_blank');
+                const syntheticAnchor = document.createElement('a');
+                syntheticAnchor.href = 'https://evil-pop.com/tab';
+                syntheticAnchor.target = '_blank';
+                syntheticAnchor.click();
+                const overlay = document.getElementById('InvisTrap');
+                const overlayDisplay = getComputedStyle(overlay).display;
+                const overlayPtr = getComputedStyle(overlay).pointerEvents;
+                const mangaDisplay = getComputedStyle(document.getElementById('MangaPanel')).display;
+                return {
+                  popClosedIsBool: popWin !== null && typeof popWin.closed === 'boolean',
+                  overlayDisplay: overlayDisplay,
+                  overlayPtr: overlayPtr,
+                  mangaDisplay: mangaDisplay
+                };
+                """
+                webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
+                    switch result {
+                    case .failure(let err):
+                        XCTFail("JS check failed: \(err.localizedDescription)")
+                    case .success(let val):
+                        let dict = val as? [String: Any]
+                        XCTAssertEqual(dict?["popClosedIsBool"] as? Bool, true, "Blocked window.open should return harmless dummy window proxy")
+                        XCTAssertEqual(dict?["overlayDisplay"] as? String, "none", "Transparent full-screen click trap must be hidden")
+                        XCTAssertEqual(dict?["overlayPtr"] as? String, "none", "Transparent full-screen click trap must have pointer-events disabled")
+                        XCTAssertEqual(dict?["mangaDisplay"] as? String, "block", "Comic panel must remain visible")
+                    }
+                    exp.fulfill()
+                }
+            }
+        }
+
+        let html = """
+        <!doctype html>
+        <html>
+          <head><title>PopupShieldTest</title></head>
+          <body>
+            <div id="InvisTrap" style="position:fixed;left:0;top:0;width:390px;height:844px;z-index:999999;background:transparent;opacity:0;"></div>
+            <div id="MangaPanel" style="width:360px;height:520px;display:block;">COMIC PAGE</div>
+          </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://nettruyen.com/ch1")!)
+        wait(for: [exp], timeout: 15.0)
+        XCTAssertGreaterThanOrEqual(spy.blockedEvents, 2, "window.open + synthetic anchor + transparent overlay should emit adBlocked bridge events")
+        withExtendedLifetime((webView, navDelegate, spy)) {}
+    }
 }

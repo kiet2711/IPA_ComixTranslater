@@ -1,7 +1,8 @@
 import Foundation
 
-/// Provides curated Apple Safari Content Blocker JSON rule lists and cosmetic CSS/JS
-/// for blocking ads, popunders, and redirect trackers directly inside WKWebView.
+/// Provides curated Apple Safari Content Blocker JSON rule lists, multi-part TLD domain
+/// helpers, external scheme / affiliate hijack guards, and hardened JS/CSS shields
+/// for blocking ads, popunders, click-hijacks, and redirect trackers in WKWebView.
 enum AdBlockRules {
 
     /// Loads the full EasyList Safari Content Blocker JSON (~45,000 network rules) from app bundle,
@@ -59,8 +60,6 @@ enum AdBlockRules {
     ]
 
     /// Core EasyList + Privacy network rules compiled via WKContentRuleListStore.
-    /// Safari Content Blocker `url-filter` does NOT support `|` alternation, so each
-    /// pattern is emitted as an individual ASCII rule dictionary.
     static let easyListJson: String = {
         var rules: [[String: Any]] = easyListDomains.map { domain in
             let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
@@ -93,8 +92,6 @@ enum AdBlockRules {
     }()
 
     /// Manga-site popup & redirect blocker rules.
-    /// Note: Safari Content Blocker syntax does not support "popup" in resource-type or `|` alternation;
-    /// popup/tab blocking is handled additionally via JS window.open + WKUIDelegate.
     static let mangaPopupJson: String = {
         let rules: [[String: Any]] = mangaPopupFragments.map { kw in
             [
@@ -108,26 +105,287 @@ enum AdBlockRules {
         return serializeRules(rules)
     }()
 
-    /// Cosmetic CSS selector hiding & window.open/popunder shield injected at documentStart/End.
+    // MARK: - Domain, Scheme & Redirect Hijack Guards
+
+    private static let multiPartTlds: Set<String> = [
+        "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn", "info.vn", "biz.vn", "int.vn",
+        "ac.vn", "pro.vn", "health.vn", "name.vn",
+        "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "ed.jp",
+        "com.au", "net.au", "org.au", "edu.au",
+        "com.br", "net.br", "org.br",
+        "com.cn", "net.cn", "org.cn",
+        "com.tw", "org.tw", "net.tw",
+        "com.hk", "org.hk",
+        "co.kr", "or.kr",
+        "co.id", "or.id", "web.id",
+        "com.sg", "com.my", "co.th", "in.th", "com.ph"
+    ]
+
+    /// Extracts eTLD+1 registrable domain (e.g. `cdn.nettruyen.com.vn` -> `nettruyen.com.vn`).
+    static func registrableDomain(for host: String) -> String {
+        let cleaned = host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        guard !cleaned.isEmpty else { return "" }
+        let parts = cleaned.split(separator: ".").map(String.init)
+        guard parts.count >= 2 else { return cleaned }
+        let tail2 = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+        if parts.count >= 3 && multiPartTlds.contains(tail2) {
+            return "\(parts[parts.count - 3]).\(tail2)"
+        }
+        return tail2
+    }
+
+    private static let allowedWebSchemes: Set<String> = [
+        "http", "https", "about", "data", "blob"
+    ]
+
+    private static let hijackSchemes: Set<String> = [
+        "shopee", "lazada", "itms-apps", "itms-appss", "itms-services",
+        "tg", "telegram", "momo", "zalopay", "tiktok", "snssdk1180",
+        "intent", "market", "viber", "zalo", "fb", "fbapi", "fb-messenger"
+    ]
+
+    /// Blocks external app-launch / universal-link hijacks (`shopee://`, `lazada://`, `itms-apps://`, etc.)
+    /// as well as any unknown non-web custom URI scheme.
+    static func isBlockedExternalScheme(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        if hijackSchemes.contains(scheme) {
+            return true
+        }
+        return !allowedWebSchemes.contains(scheme)
+    }
+
+    private static let affiliateHijackHosts: Set<String> = [
+        "apps.apple.com",
+        "itunes.apple.com",
+        "shp.ee",
+        "shope.ee",
+        "s.shopee.vn",
+        "c.lazada.vn",
+        "s.lazada.vn",
+        "go.isclix.com",
+        "click.accesstrade.vn",
+        "fast.accesstrade.com.vn"
+    ]
+
+    static func isAffiliateOrStoreHijackUrl(_ url: URL, sourceHost: String) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        let targetDomain = registrableDomain(for: host)
+        let sourceDomain = registrableDomain(for: sourceHost)
+        let isSameSite = !sourceDomain.isEmpty && sourceDomain == targetDomain
+        if isSameSite {
+            return false
+        }
+        if affiliateHijackHosts.contains(host) {
+            return true
+        }
+        if (host == "shopee.vn" || host == "www.shopee.vn"),
+           url.path.lowercased().hasPrefix("/universal-link") {
+            return true
+        }
+        return false
+    }
+
+    private static let authAndChallengeHosts: Set<String> = [
+        "challenges.cloudflare.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "hcaptcha.com",
+        "newassets.hcaptcha.com",
+        "recaptcha.net",
+        "www.google.com"
+    ]
+
+    static func isAuthOrChallengeHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if authAndChallengeHosts.contains(lower) {
+            return true
+        }
+        return lower.hasSuffix(".hcaptcha.com") || lower.hasSuffix(".challenges.cloudflare.com")
+    }
+
+    // MARK: - Hardened Pop-up, Popunder, Click-Hijack & Generic Cosmetic Script
+
+    /// Cosmetic CSS selector hiding, popunder/click-hijack shields & DOM scanner injected at documentStart.
     static func buildCosmeticScript(blockPopups: Bool, hideEmptyAdBoxes: Bool) -> String {
         let popupGuard = blockPopups ? """
         (function() {
+          const HIJACK_HOSTS = [
+            'apps.apple.com', 'itunes.apple.com', 'shp.ee', 'shope.ee', 's.shopee.vn',
+            'c.lazada.vn', 's.lazada.vn', 'go.isclix.com', 'click.accesstrade.vn',
+            'fast.accesstrade.com.vn', 'popads.net', 'popcash.net', 'monetag.com',
+            'adsterra.com', 'propellerads.com', 'exoclick.com', 'hilltopads.net',
+            'admaven.com', 'galaksion.com', 'richpush.co', 'clickadu.com'
+          ];
+          const HIJACK_SCHEMES = /^(shopee|lazada|itms-appss?|itms-services|tg|telegram|momo|zalopay|tiktok|snssdk1180|intent|market|viber|zalo|fb|fbapi|fb-messenger):/i;
+          function postBridge(payload) {
+            try {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
+                window.webkit.messageHandlers.mangaBridge.postMessage(payload);
+              }
+            } catch (_) {}
+          }
+          function makeDummyWin() {
+            return {
+              closed: false,
+              opener: null,
+              close: function() {},
+              focus: function() {},
+              blur: function() {},
+              postMessage: function() {},
+              location: { href: 'about:blank', replace: function() {}, assign: function() {} },
+              document: { write: function() {}, writeln: function() {}, open: function() {}, close: function() {} }
+            };
+          }
+          function isBadTargetUrl(rawUrl) {
+            if (!rawUrl) return false;
+            const s = String(rawUrl).trim();
+            if (HIJACK_SCHEMES.test(s)) return true;
+            try {
+              const u = new URL(s, location.href);
+              const h = (u.hostname || '').toLowerCase();
+              for (let i = 0; i < HIJACK_HOSTS.length; i++) {
+                if (h === HIJACK_HOSTS[i] || h.endsWith('.' + HIJACK_HOSTS[i])) return true;
+              }
+              if ((h === 'shopee.vn' || h === 'www.shopee.vn') && u.pathname.toLowerCase().indexOf('/universal-link') === 0) {
+                return true;
+              }
+              return h !== location.hostname;
+            } catch (_) {
+              return true;
+            }
+          }
           const origOpen = window.open;
           window.open = function(url, target, features) {
             try {
-              if (!url) return null;
-              const u = new URL(url, location.href);
-              if (u.hostname !== location.hostname) {
-                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mangaBridge) {
-                  window.webkit.messageHandlers.mangaBridge.postMessage({ type: 'adBlocked', count: 1 });
-                }
-                return null;
+              if (!url || String(url).trim() === '' || String(url).trim() === 'about:blank') {
+                postBridge({ type: 'adBlocked', count: 1 });
+                return makeDummyWin();
+              }
+              if (isBadTargetUrl(url)) {
+                postBridge({ type: 'adBlocked', count: 1 });
+                return makeDummyWin();
               }
             } catch (_) {
-              return null;
+              return makeDummyWin();
             }
-            return origOpen ? origOpen.call(window, url, target, features) : null;
+            return origOpen ? origOpen.call(window, url, target, features) : makeDummyWin();
           };
+          const origAnchorClick = HTMLAnchorElement.prototype.click;
+          HTMLAnchorElement.prototype.click = function() {
+            try {
+              const href = this.getAttribute('href') || this.href || '';
+              const target = (this.getAttribute('target') || '').toLowerCase();
+              const rect = this.isConnected ? this.getBoundingClientRect() : { width: 0, height: 0 };
+              const invisibleOrDetached = !this.isConnected || (rect.width <= 1 && rect.height <= 1);
+              if (HIJACK_SCHEMES.test(href) || ((target === '_blank' || invisibleOrDetached) && isBadTargetUrl(href))) {
+                postBridge({ type: 'adBlocked', count: 1 });
+                return;
+              }
+            } catch (_) {}
+            return origAnchorClick.apply(this, arguments);
+          };
+          function isTransparentClickTrap(el) {
+            if (!el || el === document.documentElement || el === document.body) return false;
+            if (el.id && el.id.indexOf('tt-') === 0) return false;
+            try {
+              const st = getComputedStyle(el);
+              if (!st || st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') return false;
+              const pos = st.position;
+              if (pos !== 'fixed' && pos !== 'absolute') return false;
+              const z = parseInt(st.zIndex, 10);
+              if (isNaN(z) || z < 999) return false;
+              const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+              const vh = window.innerHeight || document.documentElement.clientHeight || 844;
+              const minW = Math.min(vw * 0.45, 300);
+              const minH = Math.min(vh * 0.45, 400);
+              const rect = el.getBoundingClientRect();
+              if (rect.width < minW || rect.height < minH) return false;
+              if (el.querySelector('img')) return false;
+              const txt = (el.textContent || '').trim();
+              if (txt.length > 0) return false;
+              const op = parseFloat(st.opacity);
+              const bg = st.backgroundColor || '';
+              const bgTransparent = bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || /rgba\\([^)]*,\\s*0(\\.0\\d*)?\\s*\\)/.test(bg);
+              return op < 0.08 || bgTransparent;
+            } catch (_) {
+              return false;
+            }
+          }
+          document.addEventListener('click', function(ev) {
+            try {
+              if (!ev.isTrusted) return;
+              const tgt = ev.target && ev.target.nodeType === 1 ? ev.target : (ev.target ? ev.target.parentElement : null);
+              if (!tgt) return;
+              const anchor = tgt.closest ? tgt.closest('a[href]') : null;
+              if (anchor) {
+                const href = anchor.href || anchor.getAttribute('href') || '';
+                const vw = window.innerWidth || 390;
+                const vh = window.innerHeight || 844;
+                const rect = anchor.getBoundingClientRect();
+                const ast = getComputedStyle(anchor);
+                const invisAnchor = parseFloat(ast.opacity) < 0.08
+                  || (rect.width >= Math.min(vw * 0.4, 280) && rect.height >= Math.min(vh * 0.4, 360) && !anchor.querySelector('img') && (anchor.textContent || '').trim().length === 0);
+                if (HIJACK_SCHEMES.test(href) || invisAnchor) {
+                  ev.preventDefault();
+                  ev.stopImmediatePropagation();
+                  anchor.style.setProperty('pointer-events', 'none', 'important');
+                  anchor.style.setProperty('display', 'none', 'important');
+                  postBridge({ type: 'adBlocked', count: 1 });
+                  return;
+                }
+                if (href) {
+                  let uHost = '';
+                  try { uHost = new URL(href, location.href).hostname.toLowerCase(); } catch (_) {}
+                  if (uHost && HIJACK_HOSTS.some(h => uHost === h || uHost.endsWith('.' + h))) {
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    postBridge({ type: 'adBlocked', count: 1 });
+                    return;
+                  }
+                  if (uHost && uHost !== location.hostname && uHost.indexOf('.') !== -1) {
+                    postBridge({ type: 'trustedClick', href: href });
+                  } else if (href.indexOf('http') === 0) {
+                    postBridge({ type: 'trustedClick', href: href });
+                  }
+                }
+              }
+              if (isTransparentClickTrap(tgt)) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                tgt.style.setProperty('pointer-events', 'none', 'important');
+                tgt.style.setProperty('display', 'none', 'important');
+                postBridge({ type: 'adBlocked', count: 1 });
+              }
+            } catch (_) {}
+          }, true);
+          let scanTimer = null;
+          function neutralizeTraps() {
+            try {
+              const all = document.body ? document.body.querySelectorAll('div, a, ins, section') : [];
+              for (let i = 0; i < all.length && i < 400; i++) {
+                const el = all[i];
+                if (isTransparentClickTrap(el)) {
+                  el.style.setProperty('pointer-events', 'none', 'important');
+                  el.style.setProperty('display', 'none', 'important');
+                  postBridge({ type: 'adBlocked', count: 1 });
+                }
+              }
+            } catch (_) {}
+          }
+          function scheduleTrapScan() {
+            if (scanTimer) clearTimeout(scanTimer);
+            scanTimer = setTimeout(neutralizeTraps, 150);
+          }
+          document.addEventListener('DOMContentLoaded', function() {
+            neutralizeTraps();
+            try {
+              new MutationObserver(scheduleTrapScan).observe(document.documentElement || document, {
+                childList: true,
+                subtree: true
+              });
+            } catch (_) {}
+          }, { once: true });
         })();
         """ : ""
 
@@ -148,6 +406,7 @@ enum AdBlockRules {
             div[class*="popup-ads"],
             div[class*="floating-ads"],
             div[class*="sticky-ads"],
+            div[class*="catfish"],
             .ads-container,
             .ad-wrapper,
             .advertisement,
@@ -169,6 +428,59 @@ enum AdBlockRules {
             injectStyle();
           } else {
             document.addEventListener('DOMContentLoaded', injectStyle, { once: true });
+          }
+
+          if (window === window.top) {
+            const seenClasses = new Set();
+            const seenIds = new Set();
+            let scanDebounce = null;
+            function collectAndSendCosmeticTokens() {
+              try {
+                if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.mangaBridge) return;
+                const newClasses = [];
+                const newIds = [];
+                const nodes = document.querySelectorAll('[id], [class]');
+                const cap = Math.min(nodes.length, 1500);
+                for (let i = 0; i < cap; i++) {
+                  const el = nodes[i];
+                  const idVal = el.id;
+                  if (idVal && idVal.indexOf('tt-') !== 0 && !seenIds.has(idVal)) {
+                    seenIds.add(idVal);
+                    newIds.push(idVal);
+                  }
+                  const clsList = el.classList;
+                  if (clsList && clsList.length) {
+                    for (let j = 0; j < clsList.length; j++) {
+                      const c = clsList[j];
+                      if (c && !seenClasses.has(c)) {
+                        seenClasses.add(c);
+                        newClasses.push(c);
+                      }
+                    }
+                  }
+                }
+                if (newClasses.length > 0 || newIds.length > 0) {
+                  window.webkit.messageHandlers.mangaBridge.postMessage({
+                    type: 'cosmeticScan',
+                    classes: newClasses.slice(0, 600),
+                    ids: newIds.slice(0, 300)
+                  });
+                }
+              } catch (_) {}
+            }
+            function scheduleCosmeticScan() {
+              if (scanDebounce) clearTimeout(scanDebounce);
+              scanDebounce = setTimeout(collectAndSendCosmeticTokens, 160);
+            }
+            document.addEventListener('DOMContentLoaded', function() {
+              collectAndSendCosmeticTokens();
+              try {
+                new MutationObserver(scheduleCosmeticScan).observe(document.documentElement || document, {
+                  childList: true,
+                  subtree: true
+                });
+              } catch (_) {}
+            }, { once: true });
           }
         })();
         """ : ""

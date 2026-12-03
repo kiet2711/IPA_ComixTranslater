@@ -117,6 +117,27 @@ int32_t manga_extract_seg_boxes(
     int32_t max_boxes
 );
 
+void manga_adblock_free_string(char *ptr);
+void manga_adblock_free_bytes(uint8_t *ptr, size_t len);
+int32_t manga_adblock_init_from_lists(const char *combined_lists_utf8);
+int32_t manga_adblock_load_dat(const uint8_t *data, size_t len);
+uint8_t *manga_adblock_serialize_dat(size_t *out_len);
+int32_t manga_adblock_check_request(
+    const char *url,
+    const char *source_url,
+    const char *request_type
+);
+char *manga_adblock_url_cosmetic_resources(const char *url);
+char *manga_adblock_hidden_class_id_selectors(
+    const char *classes_json,
+    const char *ids_json,
+    const char *exceptions_json
+);
+char *manga_adblock_convert_to_content_blocking(
+    const char *list_utf8,
+    int32_t max_rules_per_chunk
+);
+
 #ifdef __cplusplus
 }
 #endif
