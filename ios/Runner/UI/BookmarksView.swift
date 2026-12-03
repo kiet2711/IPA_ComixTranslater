@@ -11,9 +11,30 @@ struct BookmarksView: View {
                 theme.backgroundGradient.ignoresSafeArea()
                 List {
                     if !settings.recentHistory.isEmpty {
-                        Section("Truy cập gần đây") {
+                        Section {
                             ForEach(settings.recentHistory) { site in
                                 siteRow(site)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            withAnimation {
+                                                settings.removeRecentHistory(id: site.id)
+                                            }
+                                        } label: {
+                                            Label("Xóa", systemImage: "trash")
+                                        }
+                                    }
+                            }
+                        } header: {
+                            HStack {
+                                Text("Truy cập gần đây")
+                                Spacer()
+                                Button("Xóa hết") {
+                                    withAnimation {
+                                        settings.clearRecentHistory()
+                                    }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .textCase(nil)
                             }
                         }
                         .listRowBackground(theme.cardBackground)

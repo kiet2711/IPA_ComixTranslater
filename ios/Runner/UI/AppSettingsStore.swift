@@ -976,6 +976,18 @@ final class AppSettingsStore {
         }
     }
 
+    func clearRecentHistory() {
+        recentHistory = []
+        defaults.removeObject(forKey: "tt_recent_history")
+    }
+
+    func removeRecentHistory(id: String) {
+        recentHistory.removeAll { $0.id == id }
+        if let data = try? JSONEncoder().encode(recentHistory) {
+            defaults.set(data, forKey: "tt_recent_history")
+        }
+    }
+
     private init() {
         if let themeRaw = defaults.string(forKey: "tt_app_theme"),
            let parsedTheme = AppThemeOption(rawValue: themeRaw) {

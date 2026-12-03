@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 private let kTranslationStyles = [
     "Tự nhiên (Truyện tranh)",
@@ -34,6 +35,9 @@ struct SettingsView: View {
     @State private var offlinePackStatuses: [String: String] = [:]
     @State private var downloadingLangCode: String? = nil
     @State private var offlinePackFeedback: (ok: Bool, message: String)?
+    @State private var showClearDataDialog: Bool = false
+    @State private var isClearingWebData: Bool = false
+    @State private var clearDataFeedback: String? = nil
 
     private var onlineModels: [TranslationModelOption] {
         TranslationModelOption.allCases.filter { $0.requiresApiKey && $0.isImplemented }
@@ -486,6 +490,38 @@ struct SettingsView: View {
                                     .foregroundStyle(shieldStatus.1)
                             }
                         }
+
+                        Button {
+                            showClearDataDialog = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "trash.fill", color: .orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Xóa lịch sử & cache web")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+
+                                    if let clearDataFeedback {
+                                        Text(clearDataFeedback)
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                    } else {
+                                        Text("\(settings.recentHistory.count) trang gần đây • Giải phóng ảnh tạm")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if isClearingWebData {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isClearingWebData)
                     }
                     .listRowBackground(theme.cardBackground)
 
@@ -559,6 +595,19 @@ struct SettingsView: View {
                     .listRowBackground(theme.cardBackground)
                 }
                 .scrollContentBackground(.hidden)
+                .confirmationDialog(
+                    "Xóa dữ liệu trình duyệt",
+                    isPresented: $showClearDataDialog,
+                    titleVisibility: .visible
+                ) {
+                    Button("Xóa lịch sử & cache (giữ đăng nhập)") {
+                        clearBrowserData(includeCookies: false)
+                    }
+                    Button("Xóa toàn bộ (kể cả đăng nhập)", role: .destructive) {
+                        clearBrowserData(includeCookies: true)
+                    }
+                    Button("Hủy", role: .cancel) {}
+                }
             }
             .navigationTitle("Cài đặt")
             .onAppear {
@@ -798,6 +847,38 @@ struct SettingsView: View {
                 AppleTranslationService.shared.checkLanguageStatus(sourceCode: code) { status, _ in
                     DispatchQueue.main.async {
                         offlinePackStatuses[code] = status
+                    }
+                }
+            }
+        }
+    }
+
+    private func clearBrowserData(includeCookies: Bool) {
+        isClearingWebData = true
+        clearDataFeedback = nil
+        settings.clearRecentHistory()
+        URLCache.shared.removeAllCachedResponses()
+
+        let dataTypes: Set<String> = includeCookies
+            ? WKWebsiteDataStore.allWebsiteDataTypes()
+            : [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache,
+            ]
+
+        WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: .distantPast) {
+            DispatchQueue.main.async {
+                isClearingWebData = false
+                let message = includeCookies
+                    ? "Đã xóa toàn bộ dữ liệu web"
+                    : "Đã xóa lịch sử & ảnh tạm"
+                clearDataFeedback = message
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(4))
+                    if clearDataFeedback == message {
+                        clearDataFeedback = nil
                     }
                 }
             }
