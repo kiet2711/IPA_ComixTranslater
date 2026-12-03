@@ -7,21 +7,67 @@ private let kTranslationStyles = [
     "Cổ trang / Kiếm hiệp",
 ]
 
+private struct OfflinePackItem: Identifiable {
+    let code: String
+    let title: String
+    let badge: String
+    var id: String { code }
+}
+
+private let kOfflineLanguagePacks: [OfflinePackItem] = [
+    OfflinePackItem(code: "ja", title: "Tiếng Nhật → Tiếng Việt", badge: "JP"),
+    OfflinePackItem(code: "ko", title: "Tiếng Hàn → Tiếng Việt", badge: "KR"),
+    OfflinePackItem(code: "zh-Hans", title: "Tiếng Trung → Tiếng Việt", badge: "ZH"),
+    OfflinePackItem(code: "en", title: "Tiếng Anh → Tiếng Việt", badge: "EN"),
+]
+
 struct SettingsView: View {
     @Bindable var settings: AppSettingsStore
     @Bindable var ocrManager: MangaOcrModelManager
     let onConfigSynced: () -> Void
 
-    private var selectedOnlineProvider: TranslationProviderOption {
-        settings.lastOnlineModel.provider
+    @State private var isThemeSectionExpanded: Bool = true
+    @State private var isTranslationConfigExpanded: Bool = false
+    @State private var obscureKey: Bool = true
+    @State private var verifyingKey: Bool = false
+    @State private var verifyResult: (ok: Bool, message: String)?
+    @State private var offlinePackStatuses: [String: String] = [:]
+    @State private var downloadingLangCode: String? = nil
+    @State private var offlinePackFeedback: (ok: Bool, message: String)?
+
+    private var onlineModels: [TranslationModelOption] {
+        TranslationModelOption.allCases.filter { $0.requiresApiKey && $0.isImplemented }
+    }
+
+    private var onlineModelBinding: Binding<TranslationModelOption> {
+        Binding(
+            get: {
+                let m = settings.lastOnlineModel
+                return (m.requiresApiKey && m.isImplemented) ? m : .gemini35FlashLite
+            },
+            set: { newModel in
+                settings.lastOnlineModel = newModel
+                if !settings.isOfflineTranslation {
+                    settings.selectedModel = newModel
+                }
+                onConfigSynced()
+            }
+        )
     }
 
     private var offlineModeBinding: Binding<Bool> {
         Binding(
             get: { settings.isOfflineTranslation },
             set: { isOffline in
-                settings.isOfflineTranslation = isOffline
+                withAnimation(.snappy(duration: 0.22)) {
+                    settings.isOfflineTranslation = isOffline
+                    verifyResult = nil
+                    offlinePackFeedback = nil
+                }
                 onConfigSynced()
+                if isOffline {
+                    refreshOfflineLanguageStatuses()
+                }
             }
         )
     }
@@ -41,239 +87,518 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let theme = settings.appTheme
         NavigationStack {
-            Form {
-                // 1. Chuyển nhanh Online / Offline + Cấu hình Key & Model (ấn vào mới mở chi tiết)
-                Section {
-                    Picker("Chế độ dịch", selection: offlineModeBinding) {
-                        Text("Online").tag(false)
-                        Text("Offline").tag(true)
-                    }
-                    .pickerStyle(.segmented)
+            ZStack {
+                theme.backgroundGradient
+                    .ignoresSafeArea()
 
-                    NavigationLink {
-                        TranslationProviderPickerView(
-                            settings: settings,
-                            onConfigSynced: onConfigSynced
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(
-                                systemName: settings.isOfflineTranslation ? "iphone.gen3" : "key.fill",
-                                color: settings.isOfflineTranslation ? .green : selectedOnlineProvider.accentColor
-                            )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Cấu hình Key & Model")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-
-                                Text(modelConfigSummary)
-                                    .font(.caption)
-                                    .foregroundStyle(modelConfigSummaryColor)
-                                    .lineLimit(1)
+                Form {
+                    // 0. Giao diện & Màu sắc
+                    Section {
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) {
+                                isThemeSectionExpanded.toggle()
                             }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                } header: {
-                    Text("Dịch thuật")
-                } footer: {
-                    Text(
-                        settings.isOfflineTranslation
-                            ? "Đang dùng Apple Translation ngay trên máy (không cần mạng)."
-                            : "Đang dịch bằng \(settings.lastOnlineModel.title). Bấm cấu hình để nhập Key hoặc đổi model."
-                    )
-                }
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(
+                                    systemName: "paintpalette.fill",
+                                    color: theme.accentColor
+                                )
 
-                // 2. 2 chế độ hiển thị bản dịch (dùng chung 1 pipeline nhận diện chuẩn)
-                Section {
-                    Picker("Hiển thị bản dịch", selection: $settings.qualityMode) {
-                        ForEach(TranslationQualityMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: settings.qualityMode) { _, _ in onConfigSynced() }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Giao diện & Màu sắc")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
 
-                    HStack(spacing: 10) {
-                        SettingsIconBadge(
-                            systemName: settings.qualityMode.iconName,
-                            color: settings.qualityMode.accentColor
-                        )
-                        Text(settings.qualityMode.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                } header: {
-                    Text("Hiển thị bản dịch")
-                }
-
-                // 2. Chữ dịch trên truyện (Xem trước trực tiếp + Chọn kiểu & cỡ gọn)
-                Section("Chữ dịch trên truyện") {
-                    comicDialoguePreviewCard
-                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(FontPresetOption.allCases) { preset in
-                                let isSelected = settings.translatedFontName == preset.rawValue
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        settings.translatedFontName = preset.rawValue
-                                        onConfigSynced()
-                                    }
-                                } label: {
-                                    Text(preset.label)
-                                        .font(preset.previewFont(size: 13))
-                                        .foregroundStyle(isSelected ? .white : .primary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .adaptiveGlassCapsule(
-                                            tint: isSelected ? Color.indigo : nil,
-                                            interactive: true
-                                        )
+                                    Text("\(theme.title) • \(theme.subtitle)")
+                                        .font(.caption)
+                                        .foregroundStyle(theme.accentColor)
+                                        .lineLimit(1)
                                 }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
 
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemName: "textformat.size", color: .indigo)
-                        Text("Cỡ chữ")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Cỡ chữ", selection: fontSizeTierBinding) {
-                            ForEach(FontSizeTier.allCases) { tier in
-                                Text(tier.label).tag(tier)
+                                Spacer()
+
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .rotationEffect(.degrees(isThemeSectionExpanded ? 180 : 0))
                             }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isThemeSectionExpanded {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("NỀN GIAO DIỆN")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.secondary)
+
+                                    Spacer()
+
+                                    Button {
+                                        withAnimation(.snappy(duration: 0.22)) {
+                                            settings.appTheme = .fresh
+                                        }
+                                        onConfigSynced()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "arrow.counterclockwise")
+                                            Text("Mặc định")
+                                        }
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 10) {
+                                    ForEach(AppThemeOption.allCases) { option in
+                                        let isSelected = settings.appTheme == option
+                                        Button {
+                                            withAnimation(.snappy(duration: 0.22)) {
+                                                settings.appTheme = option
+                                            }
+                                            onConfigSynced()
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                HStack {
+                                                    Circle()
+                                                        .fill(option.swatchRingColor)
+                                                        .frame(width: 28, height: 28)
+                                                        .overlay {
+                                                            Circle()
+                                                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                                                        }
+                                                        .overlay {
+                                                            Circle()
+                                                                .fill(option.swatchDotColor)
+                                                                .frame(width: 10, height: 10)
+                                                        }
+
+                                                    Spacer(minLength: 4)
+
+                                                    if isSelected {
+                                                        Image(systemName: "checkmark.circle.fill")
+                                                            .font(.system(size: 16))
+                                                            .foregroundStyle(option.accentColor)
+                                                    }
+                                                }
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(option.title)
+                                                        .font(.subheadline.weight(.bold))
+                                                        .foregroundStyle(.primary)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.85)
+
+                                                    Text(option.subtitle)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.8)
+                                                }
+                                            }
+                                            .padding(11)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(
+                                                option.swatchCardFill(in: theme),
+                                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            )
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                    .stroke(
+                                                        isSelected ? option.accentColor : theme.cardBorder,
+                                                        lineWidth: isSelected ? 1.8 : 1.0
+                                                    )
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .listRowBackground(theme.cardBackground)
+
+                    // 1. Chuyển nhanh Online / Offline + Cấu hình sổ xuống ngay bên ngoài
+                    Section {
+                        Picker("Chế độ dịch", selection: offlineModeBinding) {
+                            Text("Online").tag(false)
+                            Text("Offline").tag(true)
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 185)
-                    }
-                }
 
-                // 3. Trình duyệt
-                Section("Trình duyệt") {
-                    NavigationLink {
-                        AdBlockSheetView(
-                            settings: settings,
-                            currentDomain: "trình duyệt",
-                            blockedCount: 0,
-                            embedded: true,
-                            onConfigChanged: onConfigSynced
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) {
+                                isTranslationConfigExpanded.toggle()
+                            }
+                            if isTranslationConfigExpanded && settings.isOfflineTranslation {
+                                refreshOfflineLanguageStatuses()
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(
+                                    systemName: settings.isOfflineTranslation ? "iphone.gen3" : "key.fill",
+                                    color: settings.isOfflineTranslation ? .green : theme.accentColor
+                                )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(settings.isOfflineTranslation ? "Tải gói ngôn ngữ Offline" : "Cấu hình Key & Model")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+
+                                    Text(modelConfigSummary)
+                                        .font(.caption)
+                                        .foregroundStyle(modelConfigSummaryColor)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer()
+
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .rotationEffect(.degrees(isTranslationConfigExpanded ? 180 : 0))
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isTranslationConfigExpanded {
+                            if !settings.isOfflineTranslation {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Group {
+                                            if obscureKey {
+                                                SecureField("Nhập Gemini API Key (AIzaSy...)", text: $settings.geminiApiKey)
+                                            } else {
+                                                TextField("Nhập Gemini API Key (AIzaSy...)", text: $settings.geminiApiKey)
+                                            }
+                                        }
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .font(.subheadline)
+
+                                        Button {
+                                            obscureKey.toggle()
+                                        } label: {
+                                            Image(systemName: obscureKey ? "eye" : "eye.slash")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            verifyGeminiKey()
+                                        } label: {
+                                            if verifyingKey {
+                                                ProgressView().scaleEffect(0.8)
+                                            } else {
+                                                Text("Kiểm tra").font(.caption.bold())
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .tint(theme.accentColor)
+                                        .disabled(verifyingKey)
+                                    }
+
+                                    if let verifyResult {
+                                        Text(verifyResult.message)
+                                            .font(.caption)
+                                            .foregroundStyle(verifyResult.ok ? .green : .red)
+                                    }
+                                }
+
+                                Picker("Model", selection: onlineModelBinding) {
+                                    ForEach(onlineModels) { model in
+                                        Text(model.title).tag(model)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker("Phong cách dịch", selection: $settings.translationStyle) {
+                                    ForEach(kTranslationStyles, id: \.self) { style in
+                                        Text(style).tag(style)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .onChange(of: settings.translationStyle) { _, _ in onConfigSynced() }
+                            } else {
+                                ForEach(kOfflineLanguagePacks) { pack in
+                                    HStack(spacing: 10) {
+                                        Text(pack.badge)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.green)
+
+                                        Text(pack.title)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+
+                                        Spacer()
+
+                                        if downloadingLangCode == pack.code {
+                                            ProgressView().scaleEffect(0.8)
+                                        } else if offlinePackStatuses[pack.code] == "installed" {
+                                            Label("Đã tải", systemImage: "checkmark.circle.fill")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.green)
+                                        } else if offlinePackStatuses[pack.code] == "unsupported" {
+                                            Text("Chưa hỗ trợ")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        } else {
+                                            Button("Tải về") {
+                                                downloadOfflineLanguagePack(code: pack.code)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                            .tint(.green)
+                                            .disabled(downloadingLangCode != nil)
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+
+                                if let offlinePackFeedback {
+                                    Text(offlinePackFeedback.message)
+                                        .font(.caption)
+                                        .foregroundStyle(offlinePackFeedback.ok ? .green : .red)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Dịch thuật")
+                    } footer: {
+                        Text(
+                            settings.isOfflineTranslation
+                                ? "Chạy Apple Translation trực tiếp trên iPhone, không cần mạng hay API Key."
+                                : "Dịch qua \(settings.lastOnlineModel.title). Bấm mục trên để mở hoặc thu gọn cấu hình."
                         )
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "shield.lefthalf.filled", color: .green)
-                            Text("Chặn quảng cáo & Pop-up")
-                            Spacer()
-                            Text(settings.adBlockEnabled ? "Bật" : "Tắt")
-                                .font(.subheadline)
-                                .foregroundStyle(settings.adBlockEnabled ? .green : .secondary)
-                        }
                     }
-                }
+                    .listRowBackground(theme.cardBackground)
 
-                // 4. Nút nổi kính lỏng trên truyện
-                Section {
-                    floatingGlassPreviewCard
-                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemName: "sparkles.rectangle.stack.fill", color: .cyan)
-                        Text("Kiểu kính")
-                            .font(.subheadline)
-                        Spacer()
-                        Picker("Kiểu kính", selection: $settings.floatingGlassClear) {
-                            Text("Kính mờ").tag(false)
-                            Text("Kính trong").tag(true)
+                    // 2. 2 chế độ hiển thị bản dịch (dùng chung 1 pipeline nhận diện chuẩn)
+                    Section {
+                        Picker("Hiển thị bản dịch", selection: $settings.qualityMode) {
+                            ForEach(TranslationQualityMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 185)
-                    }
+                        .onChange(of: settings.qualityMode) { _, _ in onConfigSynced() }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "drop.halffull", color: .indigo)
-                            Text("Độ rõ nút nổi")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int((settings.floatingGlassOpacity * 100).rounded()))%")
-                                .font(.subheadline.weight(.bold).monospacedDigit())
-                                .foregroundStyle(Color.indigo)
-                        }
-
-                        Slider(value: $settings.floatingGlassOpacity, in: 0.25...1.0, step: 0.05)
-                            .tint(Color.indigo)
-
-                        HStack {
-                            Text("Mờ nhẹ (25%)")
-                            Spacer()
-                            Text("Rõ nét (100%)")
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                } header: {
-                    Text("Nút nổi trên truyện")
-                } footer: {
-                    Text("Kính lỏng tự hòa nền trang truyện. Kéo thông số mờ để nút bớt che khung tranh khi đọc.")
-                }
-
-                // 4. Giới thiệu & 10 Model AI
-                Section {
-                    NavigationLink {
-                        AboutAndModelsView(ocrManager: ocrManager)
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemName: "cpu.fill", color: Color(red: 0.42, green: 0.46, blue: 0.62))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Giới thiệu & Bộ AI")
-                                    .font(.subheadline.weight(.medium))
-                                Text("Mã nguồn mở • \(ocrManager.bundledModels.count) model tích hợp sẵn")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(
+                                systemName: settings.qualityMode.iconName,
+                                color: settings.qualityMode == .advanced ? theme.accentColor : settings.qualityMode.accentColor
+                            )
+                            Text(settings.qualityMode.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 2)
+                    } header: {
+                        Text("Hiển thị bản dịch")
                     }
+                    .listRowBackground(theme.cardBackground)
+
+                    // 3. Chữ dịch trên truyện (Xem trước trực tiếp + Chọn kiểu & cỡ gọn)
+                    Section("Chữ dịch trên truyện") {
+                        comicDialoguePreviewCard
+                            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(FontPresetOption.allCases) { preset in
+                                    let isSelected = settings.translatedFontName == preset.rawValue
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            settings.translatedFontName = preset.rawValue
+                                            onConfigSynced()
+                                        }
+                                    } label: {
+                                        Text(preset.label)
+                                            .font(preset.previewFont(size: 13))
+                                            .foregroundStyle(isSelected ? .white : .primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                isSelected ? theme.accentColor : theme.recessedFill,
+                                                in: Capsule()
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "textformat.size", color: theme.accentColor)
+                            Text("Cỡ chữ")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("Cỡ chữ", selection: fontSizeTierBinding) {
+                                ForEach(FontSizeTier.allCases) { tier in
+                                    Text(tier.label).tag(tier)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 185)
+                        }
+                    }
+                    .listRowBackground(theme.cardBackground)
+
+                    // 4. Trình duyệt
+                    Section("Trình duyệt") {
+                        NavigationLink {
+                            AdBlockSheetView(
+                                settings: settings,
+                                currentDomain: "trình duyệt",
+                                blockedCount: 0,
+                                embedded: true,
+                                onConfigChanged: onConfigSynced
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "shield.lefthalf.filled", color: .green)
+                                Text("Chặn quảng cáo & Pop-up")
+                                Spacer()
+                                let shieldStatus: (String, Color) = {
+                                    switch (settings.adBlockEnabled, settings.mangaPopupEnabled) {
+                                    case (true, true): return ("Bật", .green)
+                                    case (false, true): return ("Chỉ cửa sổ nổi", theme.accentColor)
+                                    case (true, false): return ("Chỉ quảng cáo", .green)
+                                    case (false, false): return ("Tắt", .secondary)
+                                    }
+                                }()
+                                Text(shieldStatus.0)
+                                    .font(.subheadline)
+                                    .foregroundStyle(shieldStatus.1)
+                            }
+                        }
+                    }
+                    .listRowBackground(theme.cardBackground)
+
+                    // 5. Nút nổi kính lỏng trên truyện
+                    Section {
+                        floatingGlassPreviewCard
+                            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "sparkles.rectangle.stack.fill", color: .cyan)
+                            Text("Kiểu kính")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("Kiểu kính", selection: $settings.floatingGlassClear) {
+                                Text("Kính mờ").tag(false)
+                                Text("Kính trong").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 185)
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "drop.halffull", color: theme.accentColor)
+                                Text("Độ rõ nút nổi")
+                                    .font(.subheadline)
+                                Spacer()
+                                Text("\(Int((settings.floatingGlassOpacity * 100).rounded()))%")
+                                    .font(.subheadline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(theme.accentColor)
+                            }
+
+                            Slider(value: $settings.floatingGlassOpacity, in: 0.25...1.0, step: 0.05)
+                                .tint(theme.accentColor)
+
+                            HStack {
+                                Text("Mờ nhẹ (25%)")
+                                Spacer()
+                                Text("Rõ nét (100%)")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("Nút nổi trên truyện")
+                    } footer: {
+                        Text("Kính lỏng tự hòa nền trang truyện. Kéo thông số mờ để nút bớt che khung tranh khi đọc.")
+                    }
+                    .listRowBackground(theme.cardBackground)
+
+                    // 6. Giới thiệu & 10 Model AI
+                    Section {
+                        NavigationLink {
+                            AboutAndModelsView(ocrManager: ocrManager)
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "cpu.fill", color: Color(red: 0.42, green: 0.46, blue: 0.62))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Giới thiệu & Bộ AI")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("Mã nguồn mở • \(ocrManager.bundledModels.count) model tích hợp sẵn")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .listRowBackground(theme.cardBackground)
                 }
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("Cài đặt")
+            .onAppear {
+                if settings.isOfflineTranslation {
+                    refreshOfflineLanguageStatuses()
+                }
+            }
         }
     }
 
     private var comicDialoguePreviewCard: some View {
+        let theme = settings.appTheme
         let previewTier = FontSizeTier.nearest(to: settings.translatedFontSize)
         let previewPt = CGFloat(previewTier.rawValue) * 0.96
         return ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.11, green: 0.14, blue: 0.24),
-                            Color(red: 0.07, green: 0.09, blue: 0.15),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                    theme.isDark
+                        ? AnyShapeStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.11, green: 0.14, blue: 0.24),
+                                    Color(red: 0.07, green: 0.09, blue: 0.15),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        : AnyShapeStyle(theme.recessedFill)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(theme.cardBorder, lineWidth: 1)
                 }
 
             HStack(spacing: 14) {
                 Text("TRÊN BÓNG\nTHOẠI MẪU")
                     .font(.caption2.bold())
                     .multilineTextAlignment(.leading)
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(theme.isDark ? Color.white.opacity(0.45) : Color.secondary)
 
                 Spacer(minLength: 4)
 
@@ -287,7 +612,7 @@ struct SettingsView: View {
                     .background(
                         Capsule()
                             .fill(Color.white)
-                            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                            .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.12), radius: 6, y: 2)
                     )
                     .overlay {
                         Capsule()
@@ -300,25 +625,33 @@ struct SettingsView: View {
     }
 
     private var floatingGlassPreviewCard: some View {
-        let shadowAlpha = settings.floatingGlassClear ? 0.45 : 0.0
+        let theme = settings.appTheme
+        let pillTint = theme.floatingGlassTint(clear: settings.floatingGlassClear)
+        let shadowAlpha = (theme.isDark && settings.floatingGlassClear) ? 0.45 : 0.0
         return ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.14, green: 0.17, blue: 0.28),
-                    Color(red: 0.24, green: 0.20, blue: 0.34),
-                    Color(red: 0.88, green: 0.89, blue: 0.92),
-                ],
+                colors: theme.isDark
+                    ? [
+                        Color(red: 0.14, green: 0.17, blue: 0.28),
+                        Color(red: 0.24, green: 0.20, blue: 0.34),
+                        Color(red: 0.88, green: 0.89, blue: 0.92),
+                    ]
+                    : [
+                        theme.backgroundColors.first ?? theme.recessedFill,
+                        theme.backgroundColors.last ?? theme.recessedFill,
+                        Color.white,
+                    ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .overlay {
                 HStack(spacing: 18) {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(theme.floatingChipFill)
                         .frame(width: 58, height: 34)
                     Spacer()
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.black.opacity(0.10))
+                        .fill(Color.black.opacity(0.08))
                         .frame(width: 72, height: 34)
                 }
                 .padding(.horizontal, 18)
@@ -329,32 +662,32 @@ struct SettingsView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.floatingForeground)
                         .frame(width: 24, height: 28)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.35))
+                        .foregroundStyle(theme.floatingDisabledForeground)
                         .frame(width: 24, height: 28)
                     Image(systemName: "eye.slash.fill")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.floatingForeground)
                         .frame(width: 28, height: 28)
-                        .adaptiveGlassCapsule(interactive: false, clear: settings.floatingGlassClear)
+                        .background(Circle().fill(theme.floatingChipFill))
                     HStack(spacing: 3) {
                         Image(systemName: settings.qualityMode.iconName)
                             .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(settings.qualityMode.accentColor)
+                            .foregroundStyle(settings.qualityMode == .advanced ? theme.accentColor : settings.qualityMode.accentColor)
                         Text(settings.sourceLanguageOption.codeTag)
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(theme.floatingForeground)
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 28)
-                    .adaptiveGlassCapsule(interactive: false, clear: settings.floatingGlassClear)
+                    .background(theme.floatingChipFill, in: Capsule())
                 }
                 .shadow(color: .black.opacity(shadowAlpha), radius: 1.5, y: 0.5)
                 .padding(4)
-                .adaptiveGlassCapsule(interactive: false, clear: settings.floatingGlassClear)
+                .adaptiveGlassCapsule(tint: pillTint, interactive: false, clear: settings.floatingGlassClear)
 
                 Spacer()
 
@@ -362,15 +695,15 @@ struct SettingsView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(Color(red: 0.58, green: 0.64, blue: 1.0))
+                        .foregroundStyle(theme.floatingActiveAccent)
                     Text("Dịch")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.floatingForeground)
                 }
                 .shadow(color: .black.opacity(shadowAlpha), radius: 1.5, y: 0.5)
                 .padding(.horizontal, 14)
                 .frame(height: 36)
-                .adaptiveGlassCapsule(interactive: false, clear: settings.floatingGlassClear)
+                .adaptiveGlassCapsule(tint: pillTint, interactive: false, clear: settings.floatingGlassClear)
             }
             .opacity(settings.floatingGlassOpacity)
             .padding(.horizontal, 14)
@@ -379,19 +712,27 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(theme.cardBorder, lineWidth: 1)
         }
     }
 
     private var modelConfigSummary: String {
         if settings.isOfflineTranslation {
-            return "Apple Translation (Offline) • Online: \(settings.lastOnlineModel.title)"
+            if !offlinePackStatuses.isEmpty {
+                let installed = kOfflineLanguagePacks.filter { offlinePackStatuses[$0.code] == "installed" }.count
+                return "Apple Translation • Đã tải \(installed)/\(kOfflineLanguagePacks.count) ngôn ngữ"
+            }
+            return "Apple Translation • Bấm để tải ngôn ngữ dịch"
         }
         return "\(settings.lastOnlineModel.title) • \(apiStatusLabel)"
     }
 
     private var modelConfigSummaryColor: Color {
         if settings.isOfflineTranslation {
+            if !offlinePackStatuses.isEmpty {
+                let installed = kOfflineLanguagePacks.filter { offlinePackStatuses[$0.code] == "installed" }.count
+                return installed > 0 ? .green : .secondary
+            }
             return .secondary
         }
         return hasOnlineKeyConfigured ? .green : .orange
@@ -410,262 +751,6 @@ struct SettingsView: View {
 
     private var apiStatusLabel: String {
         hasOnlineKeyConfigured ? "Đã lưu API Key" : "Chưa nhập API Key"
-    }
-}
-
-private struct SettingsIconBadge: View {
-    let systemName: String
-    let color: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 28, height: 28)
-            .background(color.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-    }
-}
-
-struct TranslationProviderPickerView: View {
-    @Bindable var settings: AppSettingsStore
-    let onConfigSynced: () -> Void
-
-    @State private var browsingProvider: TranslationProviderOption
-    @State private var obscureKey: Bool = true
-    @State private var verifyingKey: Bool = false
-    @State private var verifyResult: (ok: Bool, message: String)?
-    @State private var checkingOfflinePack: Bool = false
-    @State private var offlinePackResult: (ok: Bool, message: String)?
-
-    private var onlineProviders: [TranslationProviderOption] {
-        TranslationProviderOption.allCases.filter(\.requiresApiKey)
-    }
-
-    init(settings: AppSettingsStore, onConfigSynced: @escaping () -> Void) {
-        self.settings = settings
-        self.onConfigSynced = onConfigSynced
-        _browsingProvider = State(initialValue: settings.lastOnlineModel.provider)
-    }
-
-    var body: some View {
-        Form {
-            // 1. Nguồn API Online
-            Section {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 10) {
-                        HStack(spacing: 10) {
-                            ForEach(onlineProviders) { provider in
-                                providerChip(provider)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            } header: {
-                Text("Nguồn API Online")
-            } footer: {
-                Text(browsingProvider.subtitle)
-            }
-
-            // 2. Nhập & kiểm tra API Key
-            Section("Cấu hình \(browsingProvider.title)") {
-                switch browsingProvider {
-                case .googleGemini:
-                    HStack(spacing: 8) {
-                        Group {
-                            if obscureKey {
-                                SecureField("Nhập Gemini API Key (AIzaSy...)", text: $settings.geminiApiKey)
-                            } else {
-                                TextField("Nhập Gemini API Key (AIzaSy...)", text: $settings.geminiApiKey)
-                            }
-                        }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.subheadline)
-
-                        Button {
-                            obscureKey.toggle()
-                        } label: {
-                            Image(systemName: obscureKey ? "eye" : "eye.slash")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            verifyGeminiKey()
-                        } label: {
-                            if verifyingKey {
-                                ProgressView().scaleEffect(0.8)
-                            } else {
-                                Text("Kiểm tra").font(.subheadline.bold())
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(browsingProvider.accentColor)
-                        .disabled(verifyingKey)
-                    }
-
-                    if let verifyResult {
-                        Text(verifyResult.message)
-                            .font(.caption)
-                            .foregroundStyle(verifyResult.ok ? .green : .red)
-                    }
-
-                case .xaiGrok:
-                    Label(
-                        "Nguồn API này sẽ sớm hỗ trợ nhập API Key và tùy chỉnh Base URL / model.",
-                        systemImage: "clock.badge.checkmark"
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                case .appleOffline:
-                    EmptyView()
-                }
-            }
-
-            // 3. Danh sách Model Online thuộc nguồn đang chọn
-            Section {
-                ForEach(browsingProvider.models) { model in
-                    Button {
-                        guard model.isImplemented else { return }
-                        settings.lastOnlineModel = model
-                        if !settings.isOfflineTranslation {
-                            settings.selectedModel = model
-                        }
-                        onConfigSynced()
-                    } label: {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(model.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(model.isImplemented ? .primary : .secondary)
-                                    Text(model.badge)
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(browsingProvider.accentColor.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(browsingProvider.accentColor)
-                                }
-                                Text(model.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if settings.lastOnlineModel == model {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(browsingProvider.accentColor)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!model.isImplemented)
-                }
-            } header: {
-                Text("Model Online")
-            } footer: {
-                if settings.isOfflineTranslation {
-                    Text("Đang bật chế độ Offline — chuyển về Online ở ngoài màn hình Cài đặt để dùng \(settings.lastOnlineModel.title).")
-                }
-            }
-
-            // 4. Văn phong dịch cho model Online
-            if browsingProvider.isImplemented {
-                Section("Văn phong dịch (Online)") {
-                    Picker("Văn phong dịch", selection: $settings.translationStyle) {
-                        ForEach(kTranslationStyles, id: \.self) { style in
-                            Text(style).tag(style)
-                        }
-                    }
-                    .onChange(of: settings.translationStyle) { _, _ in onConfigSynced() }
-                }
-            }
-
-            // 5. Gói dịch Offline trên máy (Apple Translation)
-            Section {
-                Button {
-                    prepareOfflineLanguagePack()
-                } label: {
-                    HStack {
-                        if checkingOfflinePack {
-                            ProgressView().scaleEffect(0.85)
-                        } else {
-                            Image(systemName: "icloud.and.arrow.down")
-                        }
-                        Text(checkingOfflinePack ? "Đang kiểm tra gói..." : "Kiểm tra / Tải gói dịch Offline Apple")
-                    }
-                }
-                .disabled(checkingOfflinePack)
-
-                if let offlinePackResult {
-                    Text(offlinePackResult.message)
-                        .font(.caption)
-                        .foregroundStyle(offlinePackResult.ok ? .green : .red)
-                }
-            } header: {
-                Text("Dịch Offline (Apple Translation)")
-            } footer: {
-                Text("Chạy hoàn toàn trên iPhone, không cần API Key. Hỗ trợ chuyển nhanh ở nút Online / Offline bên ngoài.")
-            }
-        }
-        .navigationTitle("Cấu hình Key & Model")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func providerChip(_ provider: TranslationProviderOption) -> some View {
-        let isBrowsing = browsingProvider == provider
-        let isActiveOnline = settings.lastOnlineModel.provider == provider
-        return Button {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                browsingProvider = provider
-                if provider.isImplemented && settings.lastOnlineModel.provider != provider,
-                   let firstModel = provider.models.first(where: \.isImplemented) {
-                    settings.lastOnlineModel = firstModel
-                    if !settings.isOfflineTranslation {
-                        settings.selectedModel = firstModel
-                    }
-                    onConfigSynced()
-                }
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: provider.iconName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isBrowsing ? provider.accentColor : .secondary)
-
-                Text(provider.title)
-                    .font(.subheadline.weight(isBrowsing ? .semibold : .medium))
-                    .foregroundStyle(provider.isImplemented ? .primary : .secondary)
-
-                if isActiveOnline {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(provider.accentColor)
-                } else if !provider.isImplemented {
-                    Text("Sắp có")
-                        .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.orange)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .adaptiveGlass(
-                in: RoundedRectangle(cornerRadius: 12),
-                tint: isBrowsing ? provider.accentColor : nil,
-                interactive: true
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(isBrowsing ? provider.accentColor.opacity(0.65) : Color.clear, lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     private func verifyGeminiKey() {
@@ -688,29 +773,31 @@ struct TranslationProviderPickerView: View {
         }
     }
 
-    private func prepareOfflineLanguagePack() {
-        let code = settings.offlineSourceLanguage == "auto" ? "ja" : settings.offlineSourceLanguage
-        checkingOfflinePack = true
-        offlinePackResult = nil
-        AppleTranslationService.shared.checkLanguageStatus(sourceCode: code) { status, message in
+    private func refreshOfflineLanguageStatuses() {
+        for pack in kOfflineLanguagePacks {
+            AppleTranslationService.shared.checkLanguageStatus(sourceCode: pack.code) { status, _ in
+                DispatchQueue.main.async {
+                    offlinePackStatuses[pack.code] = status
+                }
+            }
+        }
+    }
+
+    private func downloadOfflineLanguagePack(code: String) {
+        downloadingLangCode = code
+        offlinePackFeedback = nil
+        AppleTranslationService.shared.prepareLanguageDownload(sourceCode: code) { prep in
             DispatchQueue.main.async {
-                if status == "installed" {
-                    checkingOfflinePack = false
-                    offlinePackResult = (true, message)
-                } else if status == "unsupported" {
-                    checkingOfflinePack = false
-                    offlinePackResult = (false, message)
-                } else {
-                    AppleTranslationService.shared.prepareLanguageDownload(sourceCode: code) { prep in
-                        DispatchQueue.main.async {
-                            checkingOfflinePack = false
-                            switch prep {
-                            case .success(let m):
-                                offlinePackResult = (true, m)
-                            case .failure(let e):
-                                offlinePackResult = (false, e.localizedDescription)
-                            }
-                        }
+                switch prep {
+                case .success(let msg):
+                    offlinePackFeedback = (true, msg)
+                case .failure(let err):
+                    offlinePackFeedback = (false, err.localizedDescription)
+                }
+                downloadingLangCode = nil
+                AppleTranslationService.shared.checkLanguageStatus(sourceCode: code) { status, _ in
+                    DispatchQueue.main.async {
+                        offlinePackStatuses[code] = status
                     }
                 }
             }
@@ -718,8 +805,31 @@ struct TranslationProviderPickerView: View {
     }
 }
 
+private struct SettingsIconBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(colorScheme == .dark ? .white : color)
+            .frame(width: 30, height: 30)
+            .background {
+                if colorScheme == .dark {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(color.gradient)
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(color.opacity(0.15))
+                }
+            }
+    }
+}
+
 struct AboutAndModelsView: View {
     @Bindable var ocrManager: MangaOcrModelManager
+    private var settings: AppSettingsStore { AppSettingsStore.shared }
 
     private var appVersion: String {
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -746,70 +856,80 @@ struct AboutAndModelsView: View {
     var body: some View {
         let bundled = ocrManager.bundledModels
         let readyCount = bundled.filter(\.isReady).count
+        let theme = settings.appTheme
 
-        List {
-            Section {
-                HStack(spacing: 14) {
-                    SettingsIconBadge(systemName: "book.pages.fill", color: .indigo)
-                        .scaleEffect(1.35)
-                        .frame(width: 44, height: 44)
+        ZStack {
+            theme.backgroundGradient
+                .ignoresSafeArea()
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Truyện Translator")
-                            .font(.headline)
-                        Text(appVersion)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("100% mã nguồn mở & phi lợi nhuận • Xử lý ảnh bằng Apple Neural Engine + Rust.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        SettingsIconBadge(systemName: "book.pages.fill", color: theme.accentColor)
+                            .scaleEffect(1.35)
+                            .frame(width: 44, height: 44)
 
-            Section {
-                ForEach(bundled) { item in
-                    HStack(spacing: 10) {
-                        Image(systemName: item.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(item.isReady ? .green : .orange)
-                            .font(.subheadline)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
-                                .font(.subheadline.weight(.medium))
-                            Text(item.role)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Truyện Translator")
+                                .font(.headline)
+                            Text(appVersion)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("100% mã nguồn mở & phi lợi nhuận • Xử lý ảnh bằng Apple Neural Engine + Rust.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 }
-            } header: {
-                HStack {
-                    Text("Bộ AI CoreML ANE (\(readyCount)/\(bundled.count))")
-                    Spacer()
-                    if case .ready(let sizeMB) = ocrManager.state {
-                        Text(String(format: "%.0f MB Offline", sizeMB))
-                            .font(.caption2.bold())
-                            .foregroundStyle(.green)
-                    }
-                }
-            } footer: {
-                Text("Toàn bộ 10 mô hình được tích hợp sẵn trong ứng dụng và chạy ngoại tuyến hoàn toàn.")
-            }
+                .listRowBackground(theme.cardBackground)
 
-            Section("Giấy phép mã nguồn mở") {
-                ForEach(licenses, id: \.0) { name, lic in
+                Section {
+                    ForEach(bundled) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(item.isReady ? .green : .orange)
+                                .font(.subheadline)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.medium))
+                                Text(item.role)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
                     HStack {
-                        Text(name)
-                            .font(.subheadline)
+                        Text("Bộ AI CoreML ANE (\(readyCount)/\(bundled.count))")
                         Spacer()
-                        Text(lic)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if case .ready(let sizeMB) = ocrManager.state {
+                            Text(String(format: "%.0f MB Offline", sizeMB))
+                                .font(.caption2.bold())
+                                .foregroundStyle(.green)
+                        }
+                    }
+                } footer: {
+                    Text("Toàn bộ 10 mô hình được tích hợp sẵn trong ứng dụng và chạy ngoại tuyến hoàn toàn.")
+                }
+                .listRowBackground(theme.cardBackground)
+
+                Section("Giấy phép mã nguồn mở") {
+                    ForEach(licenses, id: \.0) { name, lic in
+                        HStack {
+                            Text(name)
+                                .font(.subheadline)
+                            Spacer()
+                            Text(lic)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
+                .listRowBackground(theme.cardBackground)
             }
+            .scrollContentBackground(.hidden)
         }
         .navigationTitle("Giới thiệu & Bộ AI")
         .navigationBarTitleDisplayMode(.inline)
@@ -822,22 +942,12 @@ struct AboutAndModelsView: View {
         ocrManager: .shared,
         onConfigSynced: {}
     )
-    .preferredColorScheme(.dark)
-}
-
-#Preview("Cấu hình Key & Model") {
-    NavigationStack {
-        TranslationProviderPickerView(
-            settings: .shared,
-            onConfigSynced: {}
-        )
-    }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(AppSettingsStore.shared.appTheme.colorScheme)
 }
 
 #Preview("Giới thiệu & 10 Model AI") {
     NavigationStack {
         AboutAndModelsView(ocrManager: .shared)
     }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(AppSettingsStore.shared.appTheme.colorScheme)
 }

@@ -15,7 +15,7 @@ struct TruyenTranslatorApp: App {
                 webController: webController,
                 fullChapter: fullChapter
             )
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(settings.appTheme.colorScheme)
         }
     }
 }

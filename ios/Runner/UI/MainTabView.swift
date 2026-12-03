@@ -8,6 +8,9 @@ struct MainTabView: View {
 
     @State private var selectedTab: Int = 0
     @State private var isBrowserImmersive: Bool = false
+    #if DEBUG
+    @State private var appliedDebugTab: Bool = false
+    #endif
 
     private var shouldHideTabBar: Bool {
         selectedTab == 0 && isBrowserImmersive
@@ -15,7 +18,17 @@ struct MainTabView: View {
 
     var body: some View {
         tabContent
-            .tint(Color(red: 0.51, green: 0.55, blue: 0.97))
+            .tint(settings.appTheme.accentColor)
+            #if DEBUG
+            .onAppear {
+                if !appliedDebugTab {
+                    appliedDebugTab = true
+                    if UserDefaults.standard.object(forKey: "tt_debug_initial_tab") != nil {
+                        selectedTab = UserDefaults.standard.integer(forKey: "tt_debug_initial_tab")
+                    }
+                }
+            }
+            #endif
             .task {
                 guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else { return }
                 Task.detached(priority: .utility) {
@@ -53,7 +66,7 @@ struct MainTabView: View {
                 .toolbarVisibility(.visible, for: .tabBar)
             }
 
-            Tab("Cài đặt", systemImage: "slider.horizontal.3", value: 2) {
+            Tab("Cài đặt", systemImage: "gearshape", value: 2) {
                 SettingsView(
                     settings: settings,
                     ocrManager: ocrManager,
@@ -74,5 +87,5 @@ struct MainTabView: View {
         webController: MangaWebViewController(),
         fullChapter: FullChapterTranslator()
     )
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(AppSettingsStore.shared.appTheme.colorScheme)
 }

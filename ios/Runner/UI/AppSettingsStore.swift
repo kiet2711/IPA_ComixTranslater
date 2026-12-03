@@ -2,6 +2,179 @@ import Foundation
 import Observation
 import Security
 import SwiftUI
+import UIKit
+
+enum AppThemeOption: String, CaseIterable, Identifiable {
+    case fresh = "fresh"
+    case paperCream = "paperCream"
+    case midnight = "midnight"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fresh: return "Tươi sáng"
+        case .paperCream: return "Kem giấy"
+        case .midnight: return "Tối"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .fresh: return "Xanh · Hồng"
+        case .paperCream: return "Giấy ấm dịu mắt"
+        case .midnight: return "Midnight"
+        }
+    }
+
+    var colorScheme: ColorScheme {
+        isDark ? .dark : .light
+    }
+
+    var isDark: Bool {
+        self == .midnight
+    }
+
+    var backgroundColors: [Color] {
+        switch self {
+        case .fresh:
+            return [
+                Color(red: 0.914, green: 0.929, blue: 1.000),
+                Color(red: 0.961, green: 0.953, blue: 0.996),
+                Color(red: 0.984, green: 0.918, blue: 0.965),
+            ]
+        case .paperCream:
+            return [
+                Color(red: 0.980, green: 0.957, blue: 0.902),
+                Color(red: 0.961, green: 0.925, blue: 0.855),
+                Color(red: 0.937, green: 0.890, blue: 0.800),
+            ]
+        case .midnight:
+            return [
+                Color(red: 0.05, green: 0.06, blue: 0.09),
+                Color(red: 0.07, green: 0.08, blue: 0.13),
+            ]
+        }
+    }
+
+    var backgroundGradient: LinearGradient {
+        LinearGradient(colors: backgroundColors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    var cardBackground: Color {
+        switch self {
+        case .fresh: return Color.white.opacity(0.94)
+        case .paperCream: return Color(red: 1.000, green: 0.992, blue: 0.969).opacity(0.96)
+        case .midnight: return Color(red: 0.11, green: 0.12, blue: 0.16)
+        }
+    }
+
+    var cardBorder: Color {
+        switch self {
+        case .fresh: return Color(red: 0.78, green: 0.80, blue: 0.95).opacity(0.55)
+        case .paperCream: return Color(red: 0.78, green: 0.70, blue: 0.56).opacity(0.38)
+        case .midnight: return Color.white.opacity(0.10)
+        }
+    }
+
+    var cardShadowColor: Color {
+        switch self {
+        case .fresh: return Color(red: 0.36, green: 0.39, blue: 0.75).opacity(0.08)
+        case .paperCream: return Color(red: 0.45, green: 0.34, blue: 0.18).opacity(0.07)
+        case .midnight: return Color.clear
+        }
+    }
+
+    var recessedFill: Color {
+        switch self {
+        case .fresh: return Color(red: 0.937, green: 0.945, blue: 0.988)
+        case .paperCream: return Color(red: 0.949, green: 0.914, blue: 0.843)
+        case .midnight: return Color.white.opacity(0.08)
+        }
+    }
+
+    var dashedBorder: Color {
+        switch self {
+        case .fresh: return Color(red: 0.50, green: 0.53, blue: 0.82).opacity(0.45)
+        case .paperCream: return Color(red: 0.65, green: 0.54, blue: 0.38).opacity(0.45)
+        case .midnight: return Color.white.opacity(0.22)
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .fresh: return Color(red: 0.365, green: 0.373, blue: 0.910)
+        case .paperCream: return Color(red: 0.741, green: 0.439, blue: 0.161)
+        case .midnight: return Color(red: 0.51, green: 0.55, blue: 0.97)
+        }
+    }
+
+    var swatchRingColor: Color {
+        switch self {
+        case .fresh: return Color(red: 0.93, green: 0.94, blue: 1.00)
+        case .paperCream: return Color(red: 0.97, green: 0.94, blue: 0.86)
+        case .midnight: return Color(red: 0.10, green: 0.12, blue: 0.20)
+        }
+    }
+
+    var swatchDotColor: Color {
+        switch self {
+        case .fresh: return Color(red: 0.91, green: 0.45, blue: 0.64)
+        case .paperCream: return Color(red: 0.82, green: 0.53, blue: 0.22)
+        case .midnight: return Color(red: 0.45, green: 0.49, blue: 0.90)
+        }
+    }
+
+    func swatchCardFill(in activeTheme: AppThemeOption) -> Color {
+        if activeTheme.isDark {
+            return self == activeTheme ? accentColor.opacity(0.20) : Color.white.opacity(0.06)
+        }
+        switch self {
+        case .fresh: return Color(red: 0.945, green: 0.945, blue: 0.996)
+        case .paperCream: return Color(red: 0.980, green: 0.957, blue: 0.906)
+        case .midnight: return Color(red: 0.925, green: 0.933, blue: 0.965)
+        }
+    }
+
+    var floatingForeground: Color {
+        isDark ? .white : Color(red: 0.12, green: 0.13, blue: 0.19)
+    }
+
+    var floatingDisabledForeground: Color {
+        isDark ? .white.opacity(0.32) : Color(red: 0.12, green: 0.13, blue: 0.19).opacity(0.28)
+    }
+
+    var floatingChipFill: Color {
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)
+    }
+
+    var floatingChipStroke: Color {
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+
+    var floatingActiveAccent: Color {
+        isDark ? Color(red: 0.58, green: 0.64, blue: 1.0) : accentColor
+    }
+
+    func floatingGlassTint(clear: Bool) -> Color {
+        switch self {
+        case .fresh:
+            return Color.white.opacity(clear ? 0.45 : 0.88)
+        case .paperCream:
+            return Color(red: 1.000, green: 0.988, blue: 0.955).opacity(clear ? 0.45 : 0.90)
+        case .midnight:
+            return Color(red: 0.08, green: 0.09, blue: 0.14).opacity(clear ? 0.35 : 0.72)
+        }
+    }
+
+    var webBackgroundUIColor: UIColor {
+        switch self {
+        case .fresh: return UIColor(red: 0.953, green: 0.953, blue: 0.992, alpha: 1.0)
+        case .paperCream: return UIColor(red: 0.961, green: 0.925, blue: 0.855, alpha: 1.0)
+        case .midnight: return UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
+        }
+    }
+}
 
 enum TranslationProviderOption: String, CaseIterable, Identifiable {
     case googleGemini = "google-gemini"
@@ -402,6 +575,10 @@ final class AppSettingsStore {
     @ObservationIgnored
     private let keychainAccount = "gemini"
 
+    var appTheme: AppThemeOption = .fresh {
+        didSet { defaults.set(appTheme.rawValue, forKey: "tt_app_theme") }
+    }
+
     var selectedModel: TranslationModelOption = .gemini35FlashLite {
         didSet {
             defaults.set(selectedModel.rawValue, forKey: "tt_model_id")
@@ -523,6 +700,16 @@ final class AppSettingsStore {
             defaults.set(Array(adBlockWhitelistedDomains).sorted(), forKey: "tt_ad_whitelist")
         }
     }
+    var adBlockDomainOverrides: [String: Bool] = [:] {
+        didSet {
+            defaults.set(adBlockDomainOverrides, forKey: "tt_ad_domain_overrides")
+        }
+    }
+    var popupDomainOverrides: [String: Bool] = [:] {
+        didSet {
+            defaults.set(popupDomainOverrides, forKey: "tt_popup_domain_overrides")
+        }
+    }
     var adBlockLastUpdatedAt: Date? = nil {
         didSet {
             if let adBlockLastUpdatedAt {
@@ -533,21 +720,73 @@ final class AppSettingsStore {
         }
     }
 
-    func isDomainWhitelisted(_ host: String) -> Bool {
-        let domain = AdBlockRules.registrableDomain(for: host)
-        guard !domain.isEmpty else { return false }
-        return adBlockWhitelistedDomains.contains(domain) || adBlockWhitelistedDomains.contains(host.lowercased())
+    static func normalizedDomainKey(_ host: String) -> String {
+        let lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return "" }
+        let reg = AdBlockRules.registrableDomain(for: lower)
+        return reg.isEmpty ? lower : reg
     }
 
-    func toggleDomainWhitelist(_ host: String) {
-        let domain = AdBlockRules.registrableDomain(for: host)
-        let key = domain.isEmpty ? host.lowercased() : domain
-        guard !key.isEmpty else { return }
-        if adBlockWhitelistedDomains.contains(key) {
+    func isAdBlockEnabled(for host: String) -> Bool {
+        let key = Self.normalizedDomainKey(host)
+        if !key.isEmpty {
+            if let override = adBlockDomainOverrides[key] {
+                return override
+            }
+            if adBlockWhitelistedDomains.contains(key) || adBlockWhitelistedDomains.contains(host.lowercased()) {
+                return false
+            }
+        }
+        return adBlockEnabled
+    }
+
+    func isPopupBlockEnabled(for host: String) -> Bool {
+        let key = Self.normalizedDomainKey(host)
+        if !key.isEmpty, let override = popupDomainOverrides[key] {
+            return override
+        }
+        return mangaPopupEnabled
+    }
+
+    func setAdBlockEnabled(_ enabled: Bool, for host: String) {
+        let key = Self.normalizedDomainKey(host)
+        guard !key.isEmpty else {
+            adBlockEnabled = enabled
+            return
+        }
+        if enabled == adBlockEnabled {
+            adBlockDomainOverrides.removeValue(forKey: key)
+        } else {
+            adBlockDomainOverrides[key] = enabled
+        }
+        if enabled {
             adBlockWhitelistedDomains.remove(key)
         } else {
             adBlockWhitelistedDomains.insert(key)
         }
+    }
+
+    func setPopupBlockEnabled(_ enabled: Bool, for host: String) {
+        let key = Self.normalizedDomainKey(host)
+        guard !key.isEmpty else {
+            mangaPopupEnabled = enabled
+            return
+        }
+        if enabled == mangaPopupEnabled {
+            popupDomainOverrides.removeValue(forKey: key)
+        } else {
+            popupDomainOverrides[key] = enabled
+        }
+    }
+
+    func isDomainWhitelisted(_ host: String) -> Bool {
+        let lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return !isAdBlockEnabled(for: lower)
+    }
+
+    func toggleDomainWhitelist(_ host: String) {
+        setAdBlockEnabled(!isAdBlockEnabled(for: host), for: host)
     }
 
     var translationStyle: String = "Tự nhiên (Truyện tranh)" {
@@ -588,6 +827,7 @@ final class AppSettingsStore {
         }
     }
 
+    var quickSites: [SitePreset] = kSampleSites
     var recentHistory: [SitePreset] = []
 
     var adBlockLists: [AdBlockListOption] {
@@ -657,6 +897,65 @@ final class AppSettingsStore {
         }
     }
 
+    private static let customSiteAccentPalette: [UInt32] = [
+        0x6366F1, 0xFF6740, 0x00C73C, 0xF59E0B, 0xEC4899, 0x06B6D4, 0x8B5CF6
+    ]
+
+    func addQuickSite(name: String, rawUrl: String) {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
+            ? trimmed
+            : "https://\(trimmed)"
+        let encodedUrl = URL(string: normalized)
+            ?? normalized.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap { URL(string: $0) }
+        guard let parsed = encodedUrl,
+              let rawHost = parsed.host,
+              !rawHost.isEmpty else { return }
+
+        let finalUrl = parsed.absoluteString
+        let cleanHost = rawHost.lowercased().hasPrefix("www.")
+            ? String(rawHost.lowercased().dropFirst(4))
+            : rawHost.lowercased()
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String
+        if !trimmedName.isEmpty {
+            displayName = trimmedName
+        } else {
+            let base = cleanHost.split(separator: ".").first.map(String.init) ?? cleanHost
+            displayName = base.prefix(1).uppercased() + base.dropFirst()
+        }
+
+        let paletteIdx = abs(finalUrl.hashValue) % Self.customSiteAccentPalette.count
+        let preset = SitePreset(
+            name: displayName,
+            url: finalUrl,
+            sourceLang: "Tự động",
+            chapterTitle: cleanHost,
+            tag: "Web",
+            accentHex: Self.customSiteAccentPalette[paletteIdx]
+        )
+        quickSites.removeAll { $0.url.caseInsensitiveCompare(finalUrl) == .orderedSame }
+        quickSites.append(preset)
+        saveQuickSites()
+    }
+
+    func removeQuickSite(id: String) {
+        quickSites.removeAll { $0.id == id }
+        saveQuickSites()
+    }
+
+    func resetQuickSitesToDefault() {
+        quickSites = kSampleSites
+        saveQuickSites()
+    }
+
+    private func saveQuickSites() {
+        if let data = try? JSONEncoder().encode(quickSites) {
+            defaults.set(data, forKey: "tt_quick_sites")
+        }
+    }
+
     func recordVisitedPage(url: String, title: String) {
         guard url.hasPrefix("http"), let parsed = URL(string: url), let host = parsed.host else { return }
         recentHistory.removeAll { $0.url == url }
@@ -678,6 +977,11 @@ final class AppSettingsStore {
     }
 
     private init() {
+        if let themeRaw = defaults.string(forKey: "tt_app_theme"),
+           let parsedTheme = AppThemeOption(rawValue: themeRaw) {
+            appTheme = parsedTheme
+        }
+
         if let onlineRaw = defaults.string(forKey: "tt_last_online_model_id"),
            let onlineOpt = TranslationModelOption(rawValue: onlineRaw),
            onlineOpt.isImplemented, onlineOpt.requiresApiKey {
@@ -757,11 +1061,27 @@ final class AppSettingsStore {
         if let wl = defaults.stringArray(forKey: "tt_ad_whitelist") {
             adBlockWhitelistedDomains = Set(wl.map { $0.lowercased() }.filter { !$0.isEmpty })
         }
+        if let adOverrides = defaults.dictionary(forKey: "tt_ad_domain_overrides") as? [String: Bool] {
+            adBlockDomainOverrides = adOverrides
+        }
+        for legacyHost in adBlockWhitelistedDomains {
+            let key = Self.normalizedDomainKey(legacyHost)
+            if !key.isEmpty && adBlockDomainOverrides[key] == nil {
+                adBlockDomainOverrides[key] = false
+            }
+        }
+        if let popupOverrides = defaults.dictionary(forKey: "tt_popup_domain_overrides") as? [String: Bool] {
+            popupDomainOverrides = popupOverrides
+        }
         if defaults.object(forKey: "tt_ad_last_updated") != nil {
             let ts = defaults.double(forKey: "tt_ad_last_updated")
             if ts > 0 {
                 adBlockLastUpdatedAt = Date(timeIntervalSince1970: ts)
             }
+        }
+        if let quickData = defaults.data(forKey: "tt_quick_sites"),
+           let decodedQuick = try? JSONDecoder().decode([SitePreset].self, from: quickData) {
+            quickSites = decodedQuick
         }
         if let histData = defaults.data(forKey: "tt_recent_history"),
            let decoded = try? JSONDecoder().decode([SitePreset].self, from: histData) {

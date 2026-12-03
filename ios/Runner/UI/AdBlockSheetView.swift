@@ -19,37 +19,96 @@ struct AdBlockSheetView: View {
             && lower != "trang web"
     }
 
-    private var isCurrentDomainWhitelisted: Bool {
-        hasValidCurrentDomain && settings.isDomainWhitelisted(currentDomain)
+    private var displayDomain: String {
+        let lower = currentDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("www.") {
+            return String(lower.dropFirst(4))
+        }
+        return lower
     }
 
-    private var engineStatusSubtitle: String {
-        let mgr = AdBlockEngineManager.shared
-        let rulesCount = mgr.totalRawRuleLines
-        let listCount = mgr.activeListCount
-        let formattedRules = rulesCount > 0 ? "\(rulesCount) luật" : "ABPVN + AdGuard + uBlock"
-        let dateText: String
+    private var adsOn: Bool {
+        hasValidCurrentDomain ? settings.isAdBlockEnabled(for: currentDomain) : settings.adBlockEnabled
+    }
+
+    private var popupOn: Bool {
+        hasValidCurrentDomain ? settings.isPopupBlockEnabled(for: currentDomain) : settings.mangaPopupEnabled
+    }
+
+    private var adBlockBinding: Binding<Bool> {
+        Binding(
+            get: { adsOn },
+            set: { val in
+                if hasValidCurrentDomain {
+                    settings.setAdBlockEnabled(val, for: currentDomain)
+                } else {
+                    settings.adBlockEnabled = val
+                }
+                onConfigChanged()
+            }
+        )
+    }
+
+    private var popupBlockBinding: Binding<Bool> {
+        Binding(
+            get: { popupOn },
+            set: { val in
+                if hasValidCurrentDomain {
+                    settings.setPopupBlockEnabled(val, for: currentDomain)
+                } else {
+                    settings.mangaPopupEnabled = val
+                }
+                onConfigChanged()
+            }
+        )
+    }
+
+    private var shieldAccentColor: Color {
+        if adsOn { return .green }
+        if popupOn { return settings.appTheme.accentColor }
+        return .secondary
+    }
+
+    private var heroTitle: String {
+        switch (adsOn, popupOn) {
+        case (true, true): return "Chặn quảng cáo đang bật"
+        case (false, true): return "Chỉ bật chặn cửa sổ bật lên"
+        case (true, false): return "Chỉ bật chặn quảng cáo"
+        case (false, false): return "Lá chắn đang tắt"
+        }
+    }
+
+    private var heroSubtitle: String {
+        let countSuffix = (blockedCount > 0 && (adsOn || popupOn)) ? " • Đã chặn \(blockedCount)" : ""
+        switch (adsOn, popupOn) {
+        case (true, true):
+            return (hasValidCurrentDomain ? "Đang chặn quảng cáo và pop-up trên trang này" : "Đang bật chặn quảng cáo & pop-up mặc định") + countSuffix
+        case (false, true):
+            return (hasValidCurrentDomain ? "Tắt chặn quảng cáo để tránh web báo lỗi, vẫn chặn chuyển tab" : "Mặc định chỉ chặn cửa sổ bật lên & chuyển trang ngoài ý muốn") + countSuffix
+        case (true, false):
+            return (hasValidCurrentDomain ? "Đang chặn banner quảng cáo, cho phép mở cửa sổ mới" : "Đang chặn quảng cáo, tắt chặn cửa sổ bật lên") + countSuffix
+        case (false, false):
+            return hasValidCurrentDomain ? "Đã tạm dừng mọi bảo vệ cho trang này" : "Đang tắt bảo vệ trên toàn bộ trình duyệt"
+        }
+    }
+
+    private var updateDateLabel: String {
         if let updated = settings.adBlockLastUpdatedAt {
             let f = RelativeDateTimeFormatter()
             f.locale = Locale(identifier: "vi_VN")
-            dateText = "Cập nhật \(f.localizedString(for: updated, relativeTo: Date()))"
-        } else {
-            dateText = "Dữ liệu tích hợp sẵn"
+            return f.localizedString(for: updated, relativeTo: Date())
         }
-        if listCount > 0 {
-            return "\(listCount) gói • \(formattedRules) • \(dateText)"
-        }
-        return "\(formattedRules) • \(dateText)"
+        return "Tích hợp sẵn"
     }
 
     var body: some View {
         if embedded {
-            contentList
+            contentBody
                 .navigationTitle("Chặn quảng cáo")
                 .navigationBarTitleDisplayMode(.inline)
         } else {
             NavigationStack {
-                contentList
+                contentBody
                     .navigationTitle("Chặn quảng cáo")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -62,152 +121,193 @@ struct AdBlockSheetView: View {
         }
     }
 
-    private var contentList: some View {
-        List {
-            Section {
-                HStack(spacing: 12) {
-                    Image(systemName: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash")
-                        .font(.system(size: 24))
-                        .foregroundStyle(settings.adBlockEnabled ? .green : .secondary)
-                        .frame(width: 44, height: 44)
-                        .background((settings.adBlockEnabled ? Color.green.opacity(0.18) : Color.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 12))
+    private var contentBody: some View {
+        let theme = settings.appTheme
+        return ZStack {
+            theme.backgroundGradient.ignoresSafeArea()
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Brave adblock-rust + ABPVN/AdGuard")
-                            .font(.headline)
-                        Text(statusSubtitle)
+            ScrollView {
+                VStack(spacing: 12) {
+                    // Hero Header
+                    VStack(spacing: 6) {
+                        Image(systemName: (adsOn || popupOn) ? "shield.lefthalf.filled" : "shield.slash")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(shieldAccentColor)
+                            .frame(width: 48, height: 48)
+                            .background(
+                                (adsOn || popupOn) ? shieldAccentColor.opacity(0.16) : theme.recessedFill,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+
+                        Text(heroTitle)
+                            .font(.headline.bold())
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.center)
+
+                        Text(heroSubtitle)
                             .font(.caption)
-                            .foregroundStyle(settings.adBlockEnabled && !isCurrentDomainWhitelisted ? .green : .secondary)
-                        Text(engineStatusSubtitle)
-                            .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 2)
 
-                    Spacer()
+                    // Main 2-toggle Card
+                    VStack(spacing: 0) {
+                        if hasValidCurrentDomain {
+                            HStack {
+                                Text("Trang web")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(displayDomain)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
 
-                    Toggle("", isOn: $settings.adBlockEnabled)
-                        .labelsHidden()
-                        .onChange(of: settings.adBlockEnabled) { _, _ in
-                            onConfigChanged()
+                            Divider()
+                                .padding(.leading, 16)
                         }
-                }
-                .padding(.vertical, 4)
 
-                if hasValidCurrentDomain && settings.adBlockEnabled {
-                    Toggle(isOn: Binding(
-                        get: { isCurrentDomainWhitelisted },
-                        set: { _ in
-                            settings.toggleDomainWhitelist(currentDomain)
-                            onConfigChanged()
+                        // Toggle 1: Chặn quảng cáo
+                        HStack(spacing: 12) {
+                            Image(systemName: "nosign")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 24)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hasValidCurrentDomain ? "Chặn quảng cáo trên trang này" : "Chặn quảng cáo")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                if !hasValidCurrentDomain {
+                                    Text("Chặn banner, theo dõi & quảng cáo ẩn")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Toggle("", isOn: adBlockBinding)
+                                .labelsHidden()
+                                .tint(.green)
                         }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tạm tắt trên \(currentDomain)")
-                                .font(.subheadline.weight(.medium))
-                            Text("Cho phép toàn bộ quảng cáo và script trên trang này nếu trang bị lỗi hiển thị")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        Divider()
+                            .padding(.leading, 52)
+
+                        // Toggle 2: Chặn cửa sổ bật lên
+                        HStack(spacing: 12) {
+                            Image(systemName: "rectangle.on.rectangle.slash")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 24)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hasValidCurrentDomain ? "Chặn cửa sổ bật lên từ trang này" : "Chặn cửa sổ bật lên")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                if !hasValidCurrentDomain {
+                                    Text("Chặn pop-up, tự nhảy tab & mở app ngoài")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Toggle("", isOn: popupBlockBinding)
+                                .labelsHidden()
+                                .tint(.green)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                     }
-                }
-
-                Button {
-                    Task {
-                        isUpdatingLists = true
-                        updateStatusMessage = nil
-                        let result = await AdBlockEngineManager.shared.updateFilterListsOnline()
-                        isUpdatingLists = false
-                        if result.updatedCount > 0 {
-                            updateStatusMessage = "Đã cập nhật \(result.updatedCount) bộ lọc (\(result.totalRules) luật)."
-                            onConfigChanged()
-                        } else if let err = result.errorMessage {
-                            updateStatusMessage = "Không cập nhật được: \(err)"
-                        } else {
-                            updateStatusMessage = "Bộ lọc đang ở bản mới nhất."
-                        }
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(theme.cardBorder, lineWidth: 1)
                     }
-                } label: {
-                    HStack {
-                        Label("Cập nhật bộ lọc ngay", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if isUpdatingLists {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(isUpdatingLists)
+                    .shadow(color: theme.cardShadowColor, radius: 12, y: 4)
 
-                if let updateStatusMessage {
-                    Text(updateStatusMessage)
+                    Text("Nếu web chặn adblocker, hãy tắt Chặn quảng cáo và chỉ bật Chặn cửa sổ bật lên để tránh nhấn nhầm nhảy trang.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
 
-                Label(
-                    "Kết hợp WKContentRuleList (WebKit), Brave adblock-rust (scriptlet + ẩn theo domain) và khiên chống pop-up/Shopee/App Store.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Section("Bộ lọc đang hoạt động") {
-                ForEach(settings.adBlockLists) { item in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(item.title)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(item.ruleCount)
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.white.opacity(0.1), in: Capsule())
+                    // Compact Update Card
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            Task {
+                                isUpdatingLists = true
+                                updateStatusMessage = nil
+                                let result = await AdBlockEngineManager.shared.updateFilterListsOnline()
+                                isUpdatingLists = false
+                                if result.updatedCount > 0 {
+                                    updateStatusMessage = "Đã cập nhật \(result.updatedCount) bộ lọc (\(result.totalRules) luật)."
+                                    onConfigChanged()
+                                } else if let err = result.errorMessage {
+                                    updateStatusMessage = "Không cập nhật được: \(err)"
+                                } else {
+                                    updateStatusMessage = "Bộ lọc đang ở bản mới nhất."
+                                }
                             }
-                            Text(item.subtitle)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Label("Cập nhật bộ lọc", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(theme.accentColor)
+                                Spacer()
+                                if isUpdatingLists {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Text(updateDateLabel)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isUpdatingLists)
+
+                        if let updateStatusMessage {
+                            Text(updateStatusMessage)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { settings.adBlockEnabled && item.enabled },
-                                set: { val in
-                                    settings.setAdBlockListEnabled(item.id, val)
-                                    onConfigChanged()
-                                }
-                            )
-                        )
-                        .labelsHidden()
-                        .disabled(!settings.adBlockEnabled)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(theme.cardBorder, lineWidth: 1)
+                    }
+                    .shadow(color: theme.cardShadowColor, radius: 10, y: 3)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
         }
-    }
-
-    private var statusSubtitle: String {
-        guard settings.adBlockEnabled else {
-            return "Đang tắt trên trình duyệt"
-        }
-        if isCurrentDomainWhitelisted {
-            return "Đang tạm tắt riêng cho \(currentDomain)"
-        }
-        if blockedCount > 0 {
-            return "Đang bảo vệ \(currentDomain) • Đã chặn \(blockedCount) pop-up/QC"
-        }
-        return "Đang bật trên toàn bộ trình duyệt"
     }
 }
 
 #Preview("Chặn quảng cáo") {
     AdBlockSheetView(
         settings: .shared,
-        currentDomain: "mangadex.org",
+        currentDomain: "rawkuma.net",
         blockedCount: 14,
         onConfigChanged: {}
     )
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(AppSettingsStore.shared.appTheme.colorScheme)
 }

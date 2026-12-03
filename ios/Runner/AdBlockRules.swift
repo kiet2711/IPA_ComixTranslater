@@ -250,6 +250,9 @@ enum AdBlockRules {
               if ((h === 'shopee.vn' || h === 'www.shopee.vn') && u.pathname.toLowerCase().indexOf('/universal-link') === 0) {
                 return true;
               }
+              if (h === 'accounts.google.com' || h === 'appleid.apple.com' || h === 'challenges.cloudflare.com' || h.endsWith('.challenges.cloudflare.com')) {
+                return false;
+              }
               return h !== location.hostname;
             } catch (_) {
               return true;

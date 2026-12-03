@@ -515,7 +515,7 @@ final class AppleTranslationService {
         if let tErr = error as? TranslationError {
             let label = displayName(for: sourceCode)
             if #available(iOS 26.0, *), case TranslationError.notInstalled = tErr {
-                return AppleTranslationError.interrupted("Chưa cài gói offline \(label) → Tiếng Việt. Mở Cài đặt → chọn Apple Translation → bấm Tải gói offline.")
+                return AppleTranslationError.interrupted("Chưa cài gói offline \(label) → Tiếng Việt. Mở Cài đặt → Dịch thuật → Offline để tải gói ngôn ngữ.")
             }
             switch tErr {
             case .unsupportedLanguagePairing, .unsupportedSourceLanguage, .unsupportedTargetLanguage:

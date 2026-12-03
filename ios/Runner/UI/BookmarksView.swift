@@ -5,21 +5,28 @@ struct BookmarksView: View {
     let onOpenSite: (SitePreset) -> Void
 
     var body: some View {
+        let theme = settings.appTheme
         NavigationStack {
-            List {
-                if !settings.recentHistory.isEmpty {
-                    Section("Truy cập gần đây") {
-                        ForEach(settings.recentHistory) { site in
+            ZStack {
+                theme.backgroundGradient.ignoresSafeArea()
+                List {
+                    if !settings.recentHistory.isEmpty {
+                        Section("Truy cập gần đây") {
+                            ForEach(settings.recentHistory) { site in
+                                siteRow(site)
+                            }
+                        }
+                        .listRowBackground(theme.cardBackground)
+                    }
+
+                    Section("Trang gợi ý") {
+                        ForEach(kSampleSites) { site in
                             siteRow(site)
                         }
                     }
+                    .listRowBackground(theme.cardBackground)
                 }
-
-                Section("Trang gợi ý") {
-                    ForEach(kSampleSites) { site in
-                        siteRow(site)
-                    }
-                }
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("Dấu trang")
         }
@@ -66,5 +73,5 @@ struct BookmarksView: View {
 
 #Preview("Dấu trang") {
     BookmarksView(settings: .shared, onOpenSite: { _ in })
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(AppSettingsStore.shared.appTheme.colorScheme)
 }
