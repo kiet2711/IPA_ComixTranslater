@@ -218,7 +218,7 @@ final class FullChapterTranslator {
             chromeHidden = true
             let cropRect = prep.cropRect
             let cropCssH = max(120.0, Double(cropRect.height))
-            let targetWidth = min(max(Double(cropRect.width) * 2.0, 720.0), 960.0)
+            let targetWidth = min(max(Double(cropRect.width) * 2.2, 840.0), 1120.0)
 
             var frames: [CapturedFrame] = []
             var curY = startY

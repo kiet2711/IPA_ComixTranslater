@@ -35,7 +35,7 @@ enum CoreMLModelHub {
         }
 
         let config = MLModelConfiguration()
-        config.computeUnits = .all
+        config.computeUnits = preferredComputeUnits(for: resourceName)
 
         do {
             let loaded = try MLModel(contentsOf: compiledUrl, configuration: config)
@@ -47,20 +47,23 @@ enum CoreMLModelHub {
         }
     }
 
-    /// Pre-loads CoreML ANE models on a background thread so first translation has zero cold-start stutter.
+    /// Pins FP16-sensitive detection/OCR/AOT models to CPU Float32 (matching EasyComix) while allowing
+    /// FP16-stable MI-GAN to leverage the Neural Engine.
+    private static func preferredComputeUnits(for resourceName: String) -> MLComputeUnits {
+        switch resourceName {
+        case "MIGAN":
+            return .cpuAndNeuralEngine
+        default:
+            return .cpuOnly
+        }
+    }
+
+    /// Pre-loads core detection CoreML models on a background thread so first translation has zero cold-start stutter.
     static func warmUpAllOnDevice() {
         #if !targetEnvironment(simulator)
         let names = [
             "RTDETRBubbleDetector",
             "PPOCRDet",
-            "PPOCRRec",
-            "MangaOcrEncoder",
-            "MangaOcrCrossKV",
-            "MangaOcrDecoder",
-            "BrainOCR",
-            "ComicTextSeg",
-            "AOTInpainter",
-            "MIGAN",
         ]
         for name in names {
             _ = model(forResource: name)
@@ -220,12 +223,12 @@ enum MangaMaskHelper {
 
 // MARK: - Shared Geometry, Resampling & Tensor Utilities
 
-private struct ScoredBox {
+struct ScoredBox {
     let rect: CGRect
     let score: Float
 }
 
-private enum CoreMLVisionOps {
+enum CoreMLVisionOps {
     static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
         let inter = a.intersection(b)
         if inter.isNull || inter.isEmpty { return 0 }
@@ -332,6 +335,64 @@ private enum CoreMLVisionOps {
         }
         return lines.isEmpty ? nil : lines
     }
+
+    /// Decodes CTC sequence `[1, T, V]` into string + calibrated `[0..1]` mean softmax confidence.
+    static func decodeCtc(logitsArr: MLMultiArray, vocab: [String]) -> (text: String, confidence: Float)? {
+        let timeSteps = logitsArr.shape[1].intValue
+        let vocabCount = logitsArr.shape[2].intValue
+        let sT = logitsArr.strides[1].intValue
+        let sV = logitsArr.strides[2].intValue
+
+        let isFp16 = (logitsArr.dataType == .float16)
+        let f16 = isFp16 ? logitsArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
+        let f32 = isFp16 ? nil : logitsArr.dataPointer.assumingMemoryBound(to: Float32.self)
+
+        var outChars = ""
+        var confSum: Float = 0
+        var confCount = 0
+        var prevIdx = -1
+
+        for t in 0..<timeSteps {
+            let base = t * sT
+            var bestIdx = 0
+            var bestVal: Float = -1e9
+            var minVal: Float = 1e9
+            var sumVal: Float = 0
+            for v in 0..<vocabCount {
+                let off = base + v * sV
+                let p = isFp16 ? Float(f16![off]) : f32![off]
+                if p > bestVal {
+                    bestVal = p
+                    bestIdx = v
+                }
+                if p < minVal { minVal = p }
+                sumVal += p
+            }
+
+            if bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.count {
+                let calibratedProb: Float
+                if minVal >= -0.002 && bestVal <= 1.002 && abs(sumVal - 1.0) <= 0.08 {
+                    calibratedProb = max(0, min(1, bestVal))
+                } else {
+                    var expSum: Float = 0
+                    for v in 0..<vocabCount {
+                        let off = base + v * sV
+                        let p = isFp16 ? Float(f16![off]) : f32![off]
+                        expSum += expf(p - bestVal)
+                    }
+                    calibratedProb = expSum > 0 ? min(1.0, 1.0 / expSum) : 0
+                }
+                outChars += vocab[bestIdx]
+                confSum += calibratedProb
+                confCount += 1
+            }
+            prevIdx = bestIdx
+        }
+
+        let trimmed = outChars.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, confCount > 0 else { return nil }
+        return (trimmed, confSum / Float(confCount))
+    }
 }
 
 // MARK: - 1. RT-DETR Bubble & Free-Text Detector (`RTDETRBubbleDetector.mlmodelc`, Apache-2.0)
@@ -343,9 +404,9 @@ final class RTDETRBubbleDetectorCoreML {
 
     private let resourceName = "RTDETRBubbleDetector"
     private let inputSize = 640
-    private let bubbleThreshold: Float = 0.34
-    private let textBubbleThreshold: Float = 0.26
-    private let freeTextThreshold: Float = 0.26
+    private let bubbleThreshold: Float = 0.70
+    private let textBubbleThreshold: Float = 0.70
+    private let freeTextThreshold: Float = 0.70
 
     var isAvailable: Bool {
         CoreMLModelHub.isAvailable(resourceName: resourceName)
@@ -431,9 +492,16 @@ final class RTDETRBubbleDetectorCoreML {
             }
 
             for q in 0..<qCount {
-                let sb = (numCls > 0) ? readScore(q, 0) : 0
-                let st = (numCls > 1) ? readScore(q, 1) : 0
-                let sf = (numCls > 2) ? readScore(q, 2) : 0
+                let c0 = (numCls > 0) ? readScore(q, 0) : 0
+                let c1 = (numCls > 1) ? readScore(q, 1) : 0
+                let c2 = (numCls > 2) ? readScore(q, 2) : 0
+
+                // EasyComix RTDETRBubbleDetector: class 0 is background / empty bubble contour -> skip whenever argmax == 0.
+                guard c1 > c0 || c2 > c0 else { continue }
+                let isFreeText = c2 > c1
+                let score = isFreeText ? c2 : c1
+                let thresh = isFreeText ? freeTextThreshold : bubbleThreshold
+                guard score >= thresh else { continue }
 
                 let cx = readBox(q, 0)
                 let cy = readBox(q, 1)
@@ -447,16 +515,15 @@ final class RTDETRBubbleDetectorCoreML {
                     height: bh * tileH
                 ).intersection(imgBounds)
 
-                guard !rect.isNull, rect.width >= 10, rect.height >= 10 else { continue }
+                guard !rect.isNull, rect.width >= 8, rect.height >= 10 else { continue }
+                let isDegenerateFullFrame = rect.width > CGFloat(imgW) * 0.90 && rect.height > CGFloat(imgH) * 0.85
+                guard !isDegenerateFullFrame else { continue }
 
-                if sb >= bubbleThreshold {
-                    rawBubbles.append(ScoredBox(rect: rect, score: sb))
-                }
-                if st >= textBubbleThreshold {
-                    rawTextBubbles.append(ScoredBox(rect: rect, score: st))
-                }
-                if sf >= freeTextThreshold {
-                    rawFreeTexts.append(ScoredBox(rect: rect, score: sf))
+                if isFreeText {
+                    rawFreeTexts.append(ScoredBox(rect: rect, score: score))
+                } else {
+                    rawBubbles.append(ScoredBox(rect: rect, score: score))
+                    rawTextBubbles.append(ScoredBox(rect: rect, score: score))
                 }
             }
         }
@@ -464,9 +531,9 @@ final class RTDETRBubbleDetectorCoreML {
         let tiles = CoreMLVisionOps.verticalTiles(
             imgW: imgW,
             imgH: imgH,
-            triggerRatio: 1.35,
-            tileHeightRatio: 1.15,
-            strideFraction: 0.78
+            triggerRatio: 2.40,
+            tileHeightRatio: 1.25,
+            strideFraction: 0.72
         )
         for tileRect in tiles {
             if tileRect.width == CGFloat(imgW) && tileRect.height == CGFloat(imgH) {
@@ -476,8 +543,8 @@ final class RTDETRBubbleDetectorCoreML {
             }
         }
 
-        // Also run 1 global full-page pass for moderately tall pages so huge speech bubbles spanning tiles aren't clipped.
-        if tiles.count > 1 && Double(imgH) <= Double(imgW) * 2.1 {
+        // Also run 1 global full-page pass for moderately tall strips so huge speech bubbles spanning tiles aren't clipped.
+        if tiles.count > 1 && Double(imgH) <= Double(imgW) * 2.8 {
             runTile(cgImage, offsetX: 0, offsetY: 0, tileW: CGFloat(imgW), tileH: CGFloat(imgH))
         }
 
@@ -547,8 +614,7 @@ final class PPOCRDetCoreML {
             let ptr = inputArray.dataPointer.assumingMemoryBound(to: Float32.self)
             let inv255: Float = 1.0 / 255.0
 
-            // Exact verified PaddleOCR PP-OCRv5_mobile_det preprocessing:
-            // BGR channel order with ImageNet mean [0.485, 0.456, 0.406] and std [0.229, 0.224, 0.225].
+            // EasyComix PPOCRv6TextDetector preprocessing: RGB channel order with ImageNet mean/std.
             let m0: Float = 0.485, m1: Float = 0.456, m2: Float = 0.406
             let invS0: Float = 1.0 / 0.229, invS1: Float = 1.0 / 0.224, invS2: Float = 1.0 / 0.225
 
@@ -562,9 +628,9 @@ final class PPOCRDetCoreML {
                         let r = Float(buf[s]) * inv255
                         let g = Float(buf[s + 1]) * inv255
                         let b = Float(buf[s + 2]) * inv255
-                        ptr[0 * iC + d] = (b - m0) * invS0
+                        ptr[0 * iC + d] = (r - m0) * invS0
                         ptr[1 * iC + d] = (g - m1) * invS1
-                        ptr[2 * iC + d] = (r - m2) * invS2
+                        ptr[2 * iC + d] = (b - m2) * invS2
                     }
                 }
             }
@@ -601,9 +667,9 @@ final class PPOCRDetCoreML {
                         pPtr.baseAddress,
                         Int32(drawW),
                         Int32(drawH),
-                        0.30,
-                        0.48,
-                        1.55,
+                        0.20,
+                        0.45,
+                        1.40,
                         oPtr.baseAddress,
                         Int32(maxBoxes)
                     )
@@ -619,8 +685,9 @@ final class PPOCRDetCoreML {
                 let y1 = offsetY + CGFloat(outXyxy[i * 4 + 1]) * sy
                 let x2 = offsetX + CGFloat(outXyxy[i * 4 + 2]) * sx
                 let y2 = offsetY + CGFloat(outXyxy[i * 4 + 3]) * sy
+                guard x2 > x1, y2 > y1 else { continue }
                 let rect = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1).intersection(imgBounds)
-                guard !rect.isNull, rect.width >= 6, rect.height >= 6 else { continue }
+                guard !rect.isNull, rect.width >= 5, rect.height >= 5 else { continue }
                 rawLines.append(ScoredBox(rect: rect, score: Float(rect.width * rect.height)))
             }
         }
@@ -628,9 +695,9 @@ final class PPOCRDetCoreML {
         let tiles = CoreMLVisionOps.verticalTiles(
             imgW: imgW,
             imgH: imgH,
-            triggerRatio: 1.45,
-            tileHeightRatio: 1.25,
-            strideFraction: 0.80
+            triggerRatio: 1.25,
+            tileHeightRatio: 1.00,
+            strideFraction: 0.72
         )
         for tileRect in tiles {
             if tileRect.width == CGFloat(imgW) && tileRect.height == CGFloat(imgH) {
@@ -643,6 +710,22 @@ final class PPOCRDetCoreML {
                     tileW: Int(tileRect.width),
                     tileH: Int(tileRect.height)
                 )
+            }
+        }
+        // Dense high-res manga pages/double-spreads (1450px+): add 2x2 overlapping passes so tiny Japanese kanji keep >= 5px height on 960x960.
+        if tiles.count == 1 && max(imgW, imgH) >= 1450 {
+            let hw = Int(Double(imgW) * 0.58)
+            let hh = Int(Double(imgH) * 0.58)
+            let quads = [
+                CGRect(x: 0, y: 0, width: hw, height: hh),
+                CGRect(x: imgW - hw, y: 0, width: hw, height: hh),
+                CGRect(x: 0, y: imgH - hh, width: hw, height: hh),
+                CGRect(x: imgW - hw, y: imgH - hh, width: hw, height: hh),
+            ]
+            for qRect in quads {
+                if let cropped = cgImage.cropping(to: qRect) {
+                    runTile(cropped, offsetX: qRect.minX, offsetY: qRect.minY, tileW: hw, tileH: hh)
+                }
             }
         }
 
@@ -745,47 +828,7 @@ final class PPOCRRecCoreML {
             return nil
         }
 
-        return decodeCtc(logitsArr: logitsArr, vocab: vocab)
-    }
-
-    private func decodeCtc(logitsArr: MLMultiArray, vocab: [String]) -> (String, Float)? {
-        let timeSteps = logitsArr.shape[1].intValue
-        let vocabCount = logitsArr.shape[2].intValue
-        let sT = logitsArr.strides[1].intValue
-        let sV = logitsArr.strides[2].intValue
-
-        let isFp16 = (logitsArr.dataType == .float16)
-        let f16 = isFp16 ? logitsArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
-        let f32 = isFp16 ? nil : logitsArr.dataPointer.assumingMemoryBound(to: Float32.self)
-
-        var outChars = ""
-        var confSum: Float = 0
-        var confCount = 0
-        var prevIdx = -1
-
-        for t in 0..<timeSteps {
-            let base = t * sT
-            var bestIdx = 0
-            var bestProb: Float = -1e9
-            for v in 0..<vocabCount {
-                let off = base + v * sV
-                let p = isFp16 ? Float(f16![off]) : f32![off]
-                if p > bestProb {
-                    bestProb = p
-                    bestIdx = v
-                }
-            }
-            if bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.count {
-                outChars += vocab[bestIdx]
-                confSum += bestProb
-                confCount += 1
-            }
-            prevIdx = bestIdx
-        }
-
-        let trimmed = outChars.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, confCount > 0 else { return nil }
-        return (trimmed, confSum / Float(confCount))
+        return CoreMLVisionOps.decodeCtc(logitsArr: logitsArr, vocab: vocab)
     }
 }
 
@@ -883,43 +926,7 @@ final class BrainOcrCoreML {
             return nil
         }
 
-        let timeSteps = logitsArr.shape[1].intValue
-        let vocabCount = logitsArr.shape[2].intValue
-        let sT = logitsArr.strides[1].intValue
-        let sV = logitsArr.strides[2].intValue
-
-        let isFp16 = (logitsArr.dataType == .float16)
-        let f16 = isFp16 ? logitsArr.dataPointer.assumingMemoryBound(to: Float16.self) : nil
-        let f32 = isFp16 ? nil : logitsArr.dataPointer.assumingMemoryBound(to: Float32.self)
-
-        var outChars = ""
-        var confSum: Float = 0
-        var confCount = 0
-        var prevIdx = -1
-
-        for t in 0..<timeSteps {
-            let base = t * sT
-            var bestIdx = 0
-            var bestProb: Float = -1e9
-            for v in 0..<vocabCount {
-                let off = base + v * sV
-                let p = isFp16 ? Float(f16![off]) : f32![off]
-                if p > bestProb {
-                    bestProb = p
-                    bestIdx = v
-                }
-            }
-            if bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.count {
-                outChars += vocab[bestIdx]
-                confSum += bestProb
-                confCount += 1
-            }
-            prevIdx = bestIdx
-        }
-
-        let trimmed = outChars.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, confCount > 0 else { return nil }
-        return (trimmed, confSum / Float(confCount))
+        return CoreMLVisionOps.decodeCtc(logitsArr: logitsArr, vocab: vocab)
     }
 }
 
@@ -1057,7 +1064,7 @@ final class ComicTextDetectorOnnx {
                     Int32(newW),
                     Int32(newH),
                     256,
-                    0.28,
+                    0.38,
                     oPtr.baseAddress,
                     Int32(maxBoxes)
                 )
@@ -1078,7 +1085,7 @@ final class ComicTextDetectorOnnx {
                 let box = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
                     .insetBy(dx: -4, dy: -4)
                     .intersection(imgBounds)
-                if !box.isNull && box.width >= 10 && box.height >= 10 {
+                if !box.isNull && box.width >= 14 && box.height >= 12 {
                     textBoxes.append(box)
                 }
             }

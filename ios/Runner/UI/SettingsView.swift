@@ -86,9 +86,9 @@ struct SettingsView: View {
                     )
                 }
 
-                // 2. Tổ hợp 3 chế độ tách khung & xóa nền
+                // 2. 2 chế độ hiển thị bản dịch (dùng chung 1 pipeline nhận diện chuẩn)
                 Section {
-                    Picker("Chế độ xử lý", selection: $settings.qualityMode) {
+                    Picker("Hiển thị bản dịch", selection: $settings.qualityMode) {
                         ForEach(TranslationQualityMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
@@ -107,7 +107,7 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 2)
                 } header: {
-                    Text("Chế độ xử lý ảnh")
+                    Text("Hiển thị bản dịch")
                 }
 
                 // 2. Chữ dịch trên truyện (Xem trước trực tiếp + Chọn kiểu & cỡ gọn)

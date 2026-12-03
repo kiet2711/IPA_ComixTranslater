@@ -790,4 +790,77 @@ class RunnerTests: XCTestCase {
             XCTAssertNotNil(compiled, "Expected \(payload.0) to compile without WKErrorDomain error 6")
         }
     }
+
+    func testTallWebtoonPPOCRDetVerticalTileOffsets() throws {
+        let pageSize = CGSize(width: 900, height: 1800)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let img = UIGraphicsImageRenderer(size: pageSize, format: fmt).image { _ in
+            UIColor(white: 0.96, alpha: 1.0).setFill()
+            UIRectFill(CGRect(origin: .zero, size: pageSize))
+
+            func drawSpeechBubble(_ rect: CGRect, text: String) {
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: rect).fill()
+                UIColor.black.setStroke()
+                let border = UIBezierPath(ovalIn: rect)
+                border.lineWidth = 4
+                border.stroke()
+
+                let p = NSMutableParagraphStyle()
+                p.alignment = .center
+                let font = UIFont.boldSystemFont(ofSize: 34)
+                let attr = NSAttributedString(string: text, attributes: [
+                    .font: font,
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: p,
+                ])
+                let measured = attr.boundingRect(
+                    with: CGSize(width: rect.width * 0.82, height: rect.height),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                )
+                let drawY = rect.minY + (rect.height - measured.height) * 0.5
+                attr.draw(in: CGRect(x: rect.minX + rect.width * 0.09, y: drawY, width: rect.width * 0.82, height: ceil(measured.height) + 4))
+            }
+
+            drawSpeechBubble(CGRect(x: 150, y: 120, width: 380, height: 210), text: "NO, THAT'S\nNOT IT!")
+            drawSpeechBubble(CGRect(x: 240, y: 780, width: 420, height: 220), text: "STILL\nSOMETHING")
+            drawSpeechBubble(CGRect(x: 260, y: 1380, width: 380, height: 200), text: "IT'S OKAY.")
+        }
+
+        let cg = try XCTUnwrap(img.cgImage)
+        let dbLines = PPOCRDetCoreML.shared.detectLines(cgImage: cg)
+        XCTAssertFalse(dbLines.isEmpty, "PPOCRDet should detect English lines on tall 900x1800 page")
+        for line in dbLines {
+            XCTAssertLessThan(
+                line.height,
+                220,
+                "Tiled PPOCRDet line box must not invert vertically via stale offsetX; got \(line)"
+            )
+        }
+
+        let det = try MangaVisionInpainter.shared.detectTextClusters(
+            cgImage: cg,
+            detectorModelId: "hybrid-ai",
+            ocrEngine: "auto",
+            offlineSourceLanguage: "en",
+            verticalMangaText: true,
+            groupSpeechBubbles: true
+        )
+        print("REGRESSION[900x1800] clusters:", det.clusters.map { "\($0.box) -> \($0.text)" })
+        XCTAssertEqual(
+            det.clusters.count,
+            3,
+            "Tall page should detect exact 3 speech bubbles without vertical stretch boxes; got: \(det.clusters.map(\.text))"
+        )
+        for cluster in det.clusters {
+            XCTAssertLessThan(cluster.box.height, 350, "Cluster box should stay compact inside bubble; got \(cluster.box)")
+        }
+        let combined = det.clusters.map { $0.text.uppercased() }.joined(separator: " | ")
+        XCTAssertTrue(combined.contains("THAT") || combined.contains("NOT"), "Missing top bubble text in: \(combined)")
+        XCTAssertTrue(combined.contains("SOMETHING") || combined.contains("STILL"), "Missing middle bubble text in: \(combined)")
+        XCTAssertTrue(combined.contains("OKAY"), "Missing bottom bubble text in: \(combined)")
+    }
 }

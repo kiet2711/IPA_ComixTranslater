@@ -244,7 +244,7 @@ struct BrowserView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Đọc & Dịch Truyện Tranh")
                         .font(.title2.bold())
-                    Text("Chọn ngôn ngữ truyện và chế độ xử lý nhanh hoặc đẹp ngay bên dưới.")
+                    Text("Chọn ngôn ngữ truyện và kiểu hiển thị bản dịch ngay bên dưới.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -556,7 +556,7 @@ struct BrowserView: View {
                 }
             }
 
-            Section("Chế độ xử lý ảnh") {
+            Section("Hiển thị bản dịch") {
                 ForEach(TranslationQualityMode.allCases) { mode in
                     Button {
                         settings.qualityMode = mode

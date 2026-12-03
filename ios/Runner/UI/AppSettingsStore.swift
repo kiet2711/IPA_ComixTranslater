@@ -305,68 +305,53 @@ enum OfflineLanguageOption: String, CaseIterable, Identifiable {
 }
 
 enum TranslationQualityMode: String, CaseIterable, Identifiable {
-    case fast = "fast"
-    case balanced = "balanced"
-    case quality = "quality"
+    case standard = "standard"
+    case advanced = "advanced"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .fast: return "Nhanh"
-        case .balanced: return "Cân bằng"
-        case .quality: return "Đẹp nhất"
+        case .standard: return "Tiêu chuẩn"
+        case .advanced: return "Nâng cao"
         }
     }
 
     var iconName: String {
         switch self {
-        case .fast: return "bolt.fill"
-        case .balanced: return "sparkles"
-        case .quality: return "paintbrush.pointed.fill"
+        case .standard: return "bolt.fill"
+        case .advanced: return "sparkles"
         }
     }
 
     var accentColor: Color {
         switch self {
-        case .fast: return .orange
-        case .balanced: return Color(red: 0.51, green: 0.55, blue: 0.97)
-        case .quality: return .purple
+        case .standard: return .orange
+        case .advanced: return Color(red: 0.51, green: 0.55, blue: 0.97)
         }
     }
 
     var subtitle: String {
         switch self {
-        case .fast:
-            return "Tách khung nhanh + Rust Diffusion • Mượt khi đọc lướt & dịch Full."
-        case .balanced:
-            return "RT-DETR + PP-OCRv5 + AOT • Chuẩn bóng thoại kép & nền tranh."
-        case .quality:
-            return "Thêm ComicTextSeg 1024px + MI-GAN • Xóa chữ đè tranh màu mượt nhất."
+        case .standard:
+            return "Nhanh hơn, tô nền đơn giản • Dùng chung bộ AI tách khung chuẩn."
+        case .advanced:
+            return "Xóa chữ gốc bằng AI (ComicTextSeg + MI-GAN) và tái tạo nền tự nhiên hơn."
         }
     }
 
     var detectorModelId: String {
-        switch self {
-        case .fast: return "vision-only"
-        case .balanced: return "hybrid-ai"
-        case .quality: return "hybrid-quality"
-        }
+        "hybrid-ai"
     }
 
     var detectorOption: DetectorOption {
-        switch self {
-        case .fast: return .visionOnly
-        case .balanced: return .hybridAi
-        case .quality: return .comicTextDetector
-        }
+        .hybridAi
     }
 
     var inpaintOption: InpaintOption {
         switch self {
-        case .fast: return .coreGraphicsSmartFill
-        case .balanced: return .aotOnnx
-        case .quality: return .miganCoreMl
+        case .standard: return .coreGraphicsSmartFill
+        case .advanced: return .miganCoreMl
         }
     }
 }
@@ -443,7 +428,7 @@ final class AppSettingsStore {
             }
         }
     }
-    var qualityMode: TranslationQualityMode = .balanced {
+    var qualityMode: TranslationQualityMode = .advanced {
         didSet {
             defaults.set(qualityMode.rawValue, forKey: "tt_quality_mode")
             detectorStrategy = qualityMode.detectorOption
@@ -632,11 +617,17 @@ final class AppSettingsStore {
             }
         }
 
-        if let raw = defaults.string(forKey: "tt_quality_mode"),
-           let mode = TranslationQualityMode(rawValue: raw) {
-            qualityMode = mode
+        if let raw = defaults.string(forKey: "tt_quality_mode") {
+            switch raw {
+            case "standard", "fast":
+                qualityMode = .standard
+            case "advanced", "balanced", "quality":
+                qualityMode = .advanced
+            default:
+                qualityMode = .advanced
+            }
         } else {
-            qualityMode = .balanced
+            qualityMode = .advanced
         }
 
         // Fixed optimal AI & web-extraction settings (kept automatic so users never need manual tuning)

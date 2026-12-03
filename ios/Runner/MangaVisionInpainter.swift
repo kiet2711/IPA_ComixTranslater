@@ -1,3 +1,4 @@
+import Accelerate
 import UIKit
 import Vision
 import WebKit
@@ -40,6 +41,352 @@ final class MangaVisionInpainter {
 
     static let shared = MangaVisionInpainter()
     private init() {}
+
+    fileprivate struct BuiltCluster {
+        var box: CGRect
+        let bubbleBox: CGRect?
+        let lineBoxes: [CGRect]
+        let text: String
+        let isVertical: Bool
+    }
+
+    fileprivate struct TextCharStats {
+        let alnum: Int
+        let latinLetters: Int
+        let cjkOrKanaOrHangul: Int
+        let symbolOrPunct: Int
+        let maxSameCharRun: Int
+        let maxConsecutiveLatinLetters: Int
+    }
+
+    private static func analyzeTextStats(_ str: String) -> TextCharStats {
+        var alnum = 0
+        var latinLetters = 0
+        var cjk = 0
+        var sym = 0
+        var maxRun = 0
+        var curRun = 0
+        var prevLower: Character?
+        var maxLatinWord = 0
+        var curLatinWord = 0
+
+        for ch in str {
+            if ch.isWhitespace || ch.isNewline {
+                curLatinWord = 0
+                prevLower = nil
+                curRun = 0
+                continue
+            }
+            let lower = Character(String(ch).lowercased())
+            if lower == prevLower {
+                curRun += 1
+            } else {
+                prevLower = lower
+                curRun = 1
+            }
+            if curRun > maxRun { maxRun = curRun }
+
+            let scalars = ch.unicodeScalars
+            let isAsciiDigit = scalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            let isCjkOrKanaOrHangul = scalars.contains { s in
+                let v = s.value
+                return (0x3040...0x30FF).contains(v)
+                    || (0x31F0...0x31FF).contains(v)
+                    || (0x3400...0x4DBF).contains(v)
+                    || (0x4E00...0x9FFF).contains(v)
+                    || (0xAC00...0xD7AF).contains(v)
+                    || (0x1100...0x11FF).contains(v)
+            }
+
+            if ch.isLetter && !isCjkOrKanaOrHangul {
+                latinLetters += 1
+                alnum += 1
+                curLatinWord += 1
+                if curLatinWord > maxLatinWord { maxLatinWord = curLatinWord }
+            } else if isAsciiDigit {
+                alnum += 1
+                curLatinWord = 0
+            } else if isCjkOrKanaOrHangul {
+                cjk += 1
+                alnum += 1
+                curLatinWord = 0
+            } else if ch.isNumber {
+                alnum += 1
+                curLatinWord = 0
+            } else {
+                sym += 1
+                curLatinWord = 0
+            }
+        }
+
+        return TextCharStats(
+            alnum: alnum,
+            latinLetters: latinLetters,
+            cjkOrKanaOrHangul: cjk,
+            symbolOrPunct: sym,
+            maxSameCharRun: maxRun,
+            maxConsecutiveLatinLetters: maxLatinWord
+        )
+    }
+
+    /// Rejects non-text artifacts (hair, eyes, jacket embroidery, scenery) and stray tiny SFX outside bubbles.
+    private static func isPlausibleComicText(
+        _ text: String,
+        hasBubble: Bool,
+        isUniformBg: Bool,
+        visionConf: Float,
+        hasVision: Bool
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let stats = analyzeTextStats(trimmed)
+        // Always reject punctuation-only strings like "...", "…", "--", "??", "!"
+        guard stats.alnum >= 1 else { return false }
+
+        // Single Latin/digit glitch ("I", "l", "1", "o") only kept inside true bubbles
+        if stats.alnum == 1 && stats.cjkOrKanaOrHangul == 0 {
+            return hasBubble && (!hasVision || visionConf >= 0.75)
+        }
+        // Single CJK/Kana/Hangul character without bubble only kept on uniform background
+        if stats.cjkOrKanaOrHangul == 1 && stats.alnum == 1 && !hasBubble {
+            return isUniformBg
+        }
+        // Reject gibberish dominated by punctuation/symbols or long identical character loops ("iiii", "0000")
+        if stats.symbolOrPunct > stats.alnum && stats.alnum <= 2 { return false }
+        if stats.alnum >= 4 && stats.maxSameCharRun >= stats.alnum { return false }
+
+        if !hasBubble && stats.cjkOrKanaOrHangul == 0 {
+            if stats.maxConsecutiveLatinLetters < 2 { return false }
+            if stats.latinLetters <= 2 && !(isUniformBg && (!hasVision || visionConf >= 0.55)) { return false }
+        }
+        return true
+    }
+
+    /// EasyComix 3x3 discrete Laplacian edge-variance check on grayscale luma [0, 1].
+    /// Text strokes produce sharp edge variance (>= 0.005), whereas sparkles, clouds, and smooth art fall below.
+    private static func laplacianEdgeVariance(cgImage: CGImage, box: CGRect) -> Double {
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let cropRect = box.intersection(bounds).integral
+        guard cropRect.width >= 4, cropRect.height >= 4, let sub = cgImage.cropping(to: cropRect) else {
+            return 0
+        }
+        let maxDim = 320.0
+        let scale = min(1.0, maxDim / max(Double(sub.width), Double(sub.height)))
+        let rw = max(4, Int((Double(sub.width) * scale).rounded()))
+        let rh = max(4, Int((Double(sub.height) * scale).rounded()))
+
+        var rgba = [UInt8](repeating: 0, count: rw * rh * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: rw,
+            height: rh,
+            bitsPerComponent: 8,
+            bytesPerRow: rw * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return 0
+        }
+        ctx.interpolationQuality = scale < 1.0 ? .high : .none
+        ctx.draw(sub, in: CGRect(x: 0, y: 0, width: rw, height: rh))
+
+        let total = rw * rh
+        var gray = [Float](repeating: 0, count: total)
+        let inv255: Float = 1.0 / 255.0
+        for i in 0..<total {
+            let b = i * 4
+            gray[i] = (0.299 * Float(rgba[b]) + 0.587 * Float(rgba[b + 1]) + 0.114 * Float(rgba[b + 2])) * inv255
+        }
+
+        var laps = [Float]()
+        laps.reserveCapacity((rw - 2) * (rh - 2))
+        for y in 1..<(rh - 1) {
+            let row = y * rw
+            for x in 1..<(rw - 1) {
+                let idx = row + x
+                laps.append(gray[idx - rw] + gray[idx + rw] + gray[idx - 1] + gray[idx + 1] - 4.0 * gray[idx])
+            }
+        }
+        guard !laps.isEmpty else { return 0 }
+        var mean: Float = 0
+        var meanSq: Float = 0
+        vDSP_meanv(laps, 1, &mean, vDSP_Length(laps.count))
+        vDSP_measqv(laps, 1, &meanSq, vDSP_Length(laps.count))
+        return Double(max(0, meanSq - mean * mean))
+    }
+
+    /// Fast luminance bimodal stroke check before invoking ViT/CTC OCR on noisy artwork crops.
+    private static func hasPlausibleGlyphContrast(cgImage: CGImage, box: CGRect, isInsideBubble: Bool) -> Bool {
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let cropRect = box.intersection(bounds).integral
+        guard cropRect.width >= 8, cropRect.height >= 8, let sub = cgImage.cropping(to: cropRect) else {
+            return false
+        }
+
+        let sampleW = max(8, min(40, sub.width))
+        let sampleH = max(8, min(40, sub.height))
+        let total = sampleW * sampleH
+        var rgba = [UInt8](repeating: 0, count: total * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: sampleW,
+            height: sampleH,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return true
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(sub, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+        var lums = [Int](repeating: 0, count: total)
+        for i in 0..<total {
+            let b = i * 4
+            lums[i] = (299 * Int(rgba[b]) + 587 * Int(rgba[b + 1]) + 114 * Int(rgba[b + 2])) / 1000
+        }
+        let sorted = lums.sorted()
+        let p10 = sorted[max(0, total / 10)]
+        let median = sorted[total / 2]
+        let p90 = sorted[min(total - 1, (total * 9) / 10)]
+        let minContrast = isInsideBubble ? 38 : 60
+        guard (p90 - p10) >= minContrast else { return false }
+
+        let strokeThresh = isInsideBubble ? 32 : 42
+        let fgCount = lums.reduce(0) { $0 + (abs($1 - median) >= strokeThresh ? 1 : 0) }
+        let fgRatio = Double(fgCount) / Double(total)
+        return fgRatio >= 0.012 && fgRatio <= 0.72
+    }
+
+    private static func isCropPerimeterUniform(cgImage: CGImage, box: CGRect, threshold: Double = 0.78) -> Bool {
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let padRect = box.insetBy(dx: -5, dy: -5).intersection(bounds).integral
+        guard padRect.width >= 10, padRect.height >= 10, let sub = cgImage.cropping(to: padRect) else {
+            return false
+        }
+        let w = max(8, min(32, sub.width))
+        let h = max(8, min(32, sub.height))
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return false
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(sub, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var samples: [RgbPixel] = []
+        samples.reserveCapacity((w + h) * 2)
+        func add(_ x: Int, _ y: Int) {
+            let idx = (y * w + x) * 4
+            samples.append(RgbPixel(r: Int(rgba[idx]), g: Int(rgba[idx + 1]), b: Int(rgba[idx + 2])))
+        }
+        for x in 0..<w { add(x, 0); add(x, h - 1) }
+        for y in 0..<h { add(0, y); add(w - 1, y) }
+        guard !samples.isEmpty else { return false }
+        let median = samples.sorted { $0.lum < $1.lum }[samples.count / 2]
+        let closeCount = samples.reduce(0) {
+            $0 + (abs($1.r - median.r) + abs($1.g - median.g) + abs($1.b - median.b) <= 48 ? 1 : 0)
+        }
+        return Double(closeCount) / Double(samples.count) >= threshold
+    }
+
+    private static func hasStrokeMaskCoverage(mask: [UInt8]?, imgW: Int, imgH: Int, box: CGRect, minRatio: Double = 0.025) -> Bool {
+        guard let mask, mask.count == imgW * imgH else { return false }
+        let minX = max(0, Int(box.minX.rounded(.down)))
+        let maxX = min(imgW - 1, Int(box.maxX.rounded(.up)))
+        let minY = max(0, Int(box.minY.rounded(.down)))
+        let maxY = min(imgH - 1, Int(box.maxY.rounded(.up)))
+        guard maxX > minX, maxY > minY else { return false }
+        let stepX = max(1, (maxX - minX) / 24)
+        let stepY = max(1, (maxY - minY) / 24)
+        var total = 0
+        var active = 0
+        var y = minY
+        while y <= maxY {
+            let row = y * imgW
+            var x = minX
+            while x <= maxX {
+                total += 1
+                if mask[row + x] > 0 { active += 1 }
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && (Double(active) / Double(total)) >= minRatio
+    }
+
+    private static func finalizeClusters(_ raw: [BuiltCluster], verticalMangaText: Bool) -> [TextCluster] {
+        func normalizeForCompare(_ str: String) -> String {
+            str.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        }
+
+        let prioritized = raw.sorted { a, b in
+            let aLen = analyzeTextStats(a.text).alnum
+            let bLen = analyzeTextStats(b.text).alnum
+            // Complete sentence must always win over a partial clipped fragment even if clipped fragment had a noisy bubbleBox
+            if abs(aLen - bLen) >= 6 { return aLen > bLen }
+            let aHasB = a.bubbleBox != nil ? 1 : 0
+            let bHasB = b.bubbleBox != nil ? 1 : 0
+            if aHasB != bHasB { return aHasB > bHasB }
+            if aLen != bLen { return aLen > bLen }
+            return (a.box.width * a.box.height) > (b.box.width * b.box.height)
+        }
+
+        var kept: [BuiltCluster] = []
+        for cand in prioritized {
+            let normCand = normalizeForCompare(cand.text)
+            let dup = kept.contains { k in
+                let inter = cand.box.intersection(k.box)
+                let nearOrTouching = cand.box.insetBy(dx: -24, dy: -28).intersects(k.box)
+                if !inter.isNull && !inter.isEmpty {
+                    let ia = inter.width * inter.height
+                    let minA = max(1.0, min(cand.box.width * cand.box.height, k.box.width * k.box.height))
+                    let ua = max(1.0, (cand.box.width * cand.box.height) + (k.box.width * k.box.height) - ia)
+                    if (ia / minA) >= 0.40 || (ia / ua) >= 0.28 {
+                        return true
+                    }
+                }
+                let normK = normalizeForCompare(k.text)
+                if nearOrTouching && !normCand.isEmpty && !normK.isEmpty {
+                    if normK == normCand { return true }
+                    if normCand.count >= 6 && (normK.contains(normCand) || normCand.contains(normK)) {
+                        return true
+                    }
+                }
+                return false
+            }
+            if !dup { kept.append(cand) }
+        }
+
+        let readingOrder = kept.sorted { g1, g2 in
+            if abs(g1.box.minY - g2.box.minY) > 40 {
+                return g1.box.minY < g2.box.minY
+            }
+            return verticalMangaText ? (g1.box.maxX > g2.box.maxX) : (g1.box.minX < g2.box.minX)
+        }
+
+        return readingOrder.enumerated().map { idx, c in
+            TextCluster(
+                id: idx,
+                box: c.box,
+                text: c.text,
+                isVertical: c.isVertical,
+                bubbleBox: c.bubbleBox,
+                lineBoxes: c.lineBoxes
+            )
+        }
+    }
 
     /// Downloads image bytes using the WebView's cookies + Referer, or decodes inline data URL.
     func fetchImageData(
@@ -158,8 +505,8 @@ final class MangaVisionInpainter {
                 if let previewCb = onDetectedPreview {
                     let imgW = CGFloat(max(1, cgImage.width))
                     let imgH = CGFloat(max(1, cgImage.height))
-                    let rawLines = clusters.flatMap { $0.lineBoxes.isEmpty ? [$0.box] : $0.lineBoxes }
-                    let normalized = rawLines.map { r in
+                    let previewBoxes = clusters.map(\.box)
+                    let normalized = previewBoxes.map { r in
                         CGRect(
                             x: max(0, min(1, r.minX / imgW)),
                             y: max(0, min(1, r.minY / imgH)),
@@ -180,7 +527,14 @@ final class MangaVisionInpainter {
                         completion(.failure(error))
                     case .success(let translatedMap):
                         DispatchQueue.global(qos: .userInitiated).async {
-                            let pairs = clusters.map { c in
+                            let nonEmptyClusters = clusters.filter {
+                                !(translatedMap[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                            guard !nonEmptyClusters.isEmpty else {
+                                completion(.failure(MangaPipelineError.noTextDetected))
+                                return
+                            }
+                            let pairs = nonEmptyClusters.map { c in
                                 TranslatedBubblePair(
                                     original: c.text,
                                     translated: translatedMap[c.id] ?? c.text
@@ -188,7 +542,7 @@ final class MangaVisionInpainter {
                             }
                             guard let rendered = self.eraseAndOverlayText(
                                 cgImage: cgImage,
-                                clusters: clusters,
+                                clusters: nonEmptyClusters,
                                 translations: translatedMap,
                                 inpaintModelId: inpaintModelId,
                                 strokeMask: detected.strokeMask,
@@ -200,7 +554,7 @@ final class MangaVisionInpainter {
                                 completion(.failure(MangaPipelineError.invalidImageData))
                                 return
                             }
-                            completion(.success((outData, clusters.count, pairs)))
+                            completion(.success((outData, nonEmptyClusters.count, pairs)))
                         }
                     }
                 }
@@ -239,7 +593,7 @@ final class MangaVisionInpainter {
         let imgH = CGFloat(cgImage.height)
         let imgBounds = CGRect(x: 0, y: 0, width: imgW, height: imgH)
 
-        // 1. Run CoreML detectors according to strategy
+        // 1. Run CoreML detectors concurrently (EasyComix SinglePagePipeline: RT-DETR + PPOCRDet in parallel)
         var rtdetrRes: MangaDetectionResult?
         var dbLineBoxes: [CGRect] = []
         var segRes: MangaDetectionResult?
@@ -248,64 +602,80 @@ final class MangaVisionInpainter {
         case "vision-only":
             break
         case "comic-text-detector":
-            segRes = ComicTextDetectorOnnx.shared.detect(cgImage: cgImage)
-            if PPOCRDetCoreML.shared.isAvailable {
-                dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+            let detGroup = DispatchGroup()
+            detGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                segRes = ComicTextDetectorOnnx.shared.detect(cgImage: cgImage)
+                detGroup.leave()
             }
-        case "bubble-detector":
-            rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
             if PPOCRDetCoreML.shared.isAvailable {
-                dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+                detGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+                    detGroup.leave()
+                }
             }
-        case "hybrid-quality":
-            rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
-            dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
-            segRes = ComicTextDetectorOnnx.shared.detect(cgImage: cgImage)
-        default: // "hybrid-ai"
-            rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
-            dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+            detGroup.wait()
+        default: // "hybrid-ai", "bubble-detector", "hybrid-quality"
+            let detGroup = DispatchGroup()
+            detGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                rtdetrRes = RTDETRBubbleDetectorCoreML.shared.detect(cgImage: cgImage)
+                detGroup.leave()
+            }
+            if PPOCRDetCoreML.shared.isAvailable {
+                detGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    dbLineBoxes = PPOCRDetCoreML.shared.detectLines(cgImage: cgImage)
+                    detGroup.leave()
+                }
+            }
+            detGroup.wait()
         }
 
-        let strokeMask = segRes?.strokeMask
-
-        // 2. Run Apple Vision probe / fallback (gives fast language probe + English/SFX cross-check)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.automaticallyDetectsLanguage = (offlineSourceLanguage == "auto")
-        switch offlineSourceLanguage {
-        case "ja": request.recognitionLanguages = ["ja-JP", "en-US"]
-        case "ko": request.recognitionLanguages = ["ko-KR", "en-US"]
-        case "zh-Hans": request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-        case "en": request.recognitionLanguages = ["en-US"]
-        default: request.recognitionLanguages = ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"]
-        }
-        // False keeps short SFX and stylized comic fonts from getting dropped.
-        request.usesLanguageCorrection = false
-        request.minimumTextHeight = 0.008
-
-        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
-        try? handler.perform([request])
-
+        // 2. Vision helper (whole-page scan runs ONLY in explicit "vision-only" mode or if AI detectors return 0 hits)
         struct RawObs {
             let rect: CGRect
             let text: String
             let confidence: Float
         }
 
-        var visionRawList: [RawObs] = []
-        for obs in (request.results ?? []) {
-            guard let candidate = obs.topCandidates(1).first else { continue }
-            let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, candidate.confidence >= 0.10 else { continue }
-            let bb = obs.boundingBox
-            let rect = CGRect(
-                x: bb.minX * imgW,
-                y: (1.0 - bb.maxY) * imgH,
-                width: bb.width * imgW,
-                height: bb.height * imgH
-            )
-            if rect.width < 6 || rect.height < 6 { continue }
-            visionRawList.append(RawObs(rect: rect, text: trimmed, confidence: candidate.confidence))
+        func recognizeVisionTile(_ tileCg: CGImage, offsetX: CGFloat, offsetY: CGFloat, tileW: CGFloat, tileH: CGFloat) -> [RawObs] {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.automaticallyDetectsLanguage = (offlineSourceLanguage == "auto")
+            switch offlineSourceLanguage {
+            case "ja": req.recognitionLanguages = ["ja-JP", "en-US"]
+            case "ko": req.recognitionLanguages = ["ko-KR", "en-US"]
+            case "zh-Hans": req.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            case "en": req.recognitionLanguages = ["en-US"]
+            default: req.recognitionLanguages = ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"]
+            }
+            req.usesLanguageCorrection = false
+            req.minimumTextHeight = 0.005
+
+            let tileHandler = VNImageRequestHandler(cgImage: tileCg, orientation: .up, options: [:])
+            try? tileHandler.perform([req])
+
+            var list: [RawObs] = []
+            for obs in (req.results ?? []) {
+                guard let candidate = obs.topCandidates(1).first else { continue }
+                let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, candidate.confidence >= 0.28 else { continue }
+                let stats = Self.analyzeTextStats(trimmed)
+                if stats.alnum == 0 && candidate.confidence < 0.85 { continue }
+                if stats.alnum == 1 && stats.cjkOrKanaOrHangul == 0 && candidate.confidence < 0.65 { continue }
+                let bb = obs.boundingBox
+                let rect = CGRect(
+                    x: offsetX + bb.minX * tileW,
+                    y: offsetY + (1.0 - bb.maxY) * tileH,
+                    width: bb.width * tileW,
+                    height: bb.height * tileH
+                ).intersection(imgBounds)
+                if rect.isNull || rect.width < 8 || rect.height < 8 { continue }
+                list.append(RawObs(rect: rect, text: trimmed, confidence: candidate.confidence))
+            }
+            return list
         }
 
         func hasKana(_ str: String) -> Bool {
@@ -329,6 +699,8 @@ final class MangaVisionInpainter {
             }
         }
 
+        let strokeMask = segRes?.strokeMask
+
         func isPureAsciiPrintable(_ str: String) -> Bool {
             let nonSpace = str.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
             guard !nonSpace.isEmpty else { return false }
@@ -345,6 +717,25 @@ final class MangaVisionInpainter {
             guard !inter.isNull, !inter.isEmpty else { return 0 }
             let area = max(1.0, inner.width * inner.height)
             return (inter.width * inter.height) / area
+        }
+
+        func overlapFraction(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let inter = a.intersection(b)
+            guard !inter.isNull, !inter.isEmpty else { return 0 }
+            let minArea = max(1.0, min(a.width * a.height, b.width * b.height))
+            return (inter.width * inter.height) / minArea
+        }
+
+        func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let inter = a.intersection(b)
+            guard !inter.isNull, !inter.isEmpty else { return 0 }
+            let ia = inter.width * inter.height
+            let ua = max(1.0, (a.width * a.height) + (b.width * b.height) - ia)
+            return ia / ua
+        }
+
+        func isDuplicateBox(_ a: CGRect, _ b: CGRect) -> Bool {
+            overlapFraction(a, b) >= 0.45 || iou(a, b) >= 0.35
         }
 
         func deduplicateBoxes(_ boxes: [CGRect], iouThresh: CGFloat = 0.62) -> [CGRect] {
@@ -415,18 +806,53 @@ final class MangaVisionInpainter {
             || !dbLineBoxes.isEmpty
 
         if detectorModelId == "vision-only" || !hasAiRegions {
+            var visionRawList = recognizeVisionTile(cgImage, offsetX: 0, offsetY: 0, tileW: imgW, tileH: imgH)
+            if Double(imgH) > Double(imgW) * 1.35 {
+                let vTiles = CoreMLVisionOps.verticalTiles(
+                    imgW: Int(imgW),
+                    imgH: Int(imgH),
+                    triggerRatio: 1.35,
+                    tileHeightRatio: 0.95,
+                    strideFraction: 0.72
+                )
+                for tileRect in vTiles where tileRect.height < imgH - 2 {
+                    guard let tileCg = cgImage.cropping(to: tileRect) else { continue }
+                    for cand in recognizeVisionTile(tileCg, offsetX: tileRect.minX, offsetY: tileRect.minY, tileW: tileRect.width, tileH: tileRect.height) {
+                        let isDup = visionRawList.contains { existing in
+                            let inter = existing.rect.intersection(cand.rect)
+                            guard !inter.isNull, !inter.isEmpty else { return false }
+                            let minArea = max(1.0, min(existing.rect.width * existing.rect.height, cand.rect.width * cand.rect.height))
+                            return (inter.width * inter.height) / minArea >= 0.52
+                        }
+                        if !isDup {
+                            visionRawList.append(cand)
+                        }
+                    }
+                }
+            }
             guard !visionRawList.isEmpty else { return ([], strokeMask) }
             if !groupSpeechBubbles {
-                let clusters = visionRawList.enumerated().map { idx, item in
-                    TextCluster(
-                        id: idx,
+                let rawClusters = visionRawList.enumerated().compactMap { idx, item -> BuiltCluster? in
+                    let isUni = Self.isCropPerimeterUniform(cgImage: cgImage, box: item.rect, threshold: 0.78)
+                    guard Self.isPlausibleComicText(
+                        item.text,
+                        hasBubble: isUni,
+                        isUniformBg: isUni,
+                        visionConf: item.confidence,
+                        hasVision: true
+                    ) else {
+                        return nil
+                    }
+                    return BuiltCluster(
                         box: item.rect,
+                        bubbleBox: nil,
+                        lineBoxes: [item.rect],
                         text: item.text,
-                        isVertical: item.rect.height > item.rect.width * 1.25,
-                        lineBoxes: [item.rect]
+                        isVertical: item.rect.height > item.rect.width * 1.25
                     )
                 }
-                return (clusters, strokeMask)
+                let final = Self.finalizeClusters(rawClusters, verticalMangaText: verticalMangaText)
+                return (final, strokeMask)
             }
             let rects = visionRawList.map(\.rect)
             let groupedIndices: [[Int]] = {
@@ -471,7 +897,7 @@ final class MangaVisionInpainter {
             let preferKoreanOcr = ocrEngine != "apple-vision" && offlineSourceLanguage == "ko"
             let preferChineseOcr = ocrEngine != "apple-vision" && offlineSourceLanguage == "zh-Hans"
 
-            let clusters = sorted.enumerated().map { idx, idxs -> TextCluster in
+            let builtVision = sorted.compactMap { idxs -> BuiltCluster? in
                 let members = idxs.map { visionRawList[$0] }
                 let avgV = members.filter { $0.rect.height > $0.rect.width * 1.15 }.count >= (members.count + 1) / 2
                 let ordered = members.sorted { a, b in
@@ -489,7 +915,9 @@ final class MangaVisionInpainter {
                 var resolvedText = visionText
                 if preferJapaneseOcr && !isPureAsciiPrintable(visionText) && MangaOcrService.shared.isModelReady {
                     let cropRect = uBox.insetBy(dx: -4, dy: -4).intersection(imgBounds).integral
-                    if cropRect.width >= 10, cropRect.height >= 10, let subCg = cgImage.cropping(to: cropRect),
+                    if cropRect.width >= 10, cropRect.height >= 10,
+                       Self.hasPlausibleGlyphContrast(cgImage: cgImage, box: cropRect, isInsideBubble: false),
+                       let subCg = cgImage.cropping(to: cropRect),
                        let mangaText = MangaOcrService.shared.recognize(cropCgImage: subCg), !mangaText.isEmpty {
                         resolvedText = mangaText
                     }
@@ -497,8 +925,8 @@ final class MangaVisionInpainter {
                     var pieces: [String] = []
                     for m in ordered {
                         let r = m.rect.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
-                        if r.width >= 8, r.height >= 6, let lc = cgImage.cropping(to: r),
-                           let ko = BrainOcrCoreML.shared.recognize(cropCgImage: lc), ko.confidence >= 0.42 {
+                        if r.width >= 10, r.height >= 8, let lc = cgImage.cropping(to: r),
+                           let ko = BrainOcrCoreML.shared.recognize(cropCgImage: lc), ko.confidence >= 0.48 {
                             pieces.append(ko.text)
                         } else {
                             pieces.append(m.text)
@@ -510,8 +938,8 @@ final class MangaVisionInpainter {
                     var pieces: [String] = []
                     for m in ordered {
                         let r = m.rect.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
-                        if r.width >= 8, r.height >= 6, let lc = cgImage.cropping(to: r),
-                           let zh = PPOCRRecCoreML.shared.recognize(cropCgImage: lc), zh.confidence >= 0.35 {
+                        if r.width >= 10, r.height >= 8, let lc = cgImage.cropping(to: r),
+                           let zh = PPOCRRecCoreML.shared.recognize(cropCgImage: lc), zh.confidence >= 0.42 {
                             pieces.append(zh.text)
                         } else {
                             pieces.append(m.text)
@@ -521,19 +949,29 @@ final class MangaVisionInpainter {
                     if !joined.isEmpty { resolvedText = joined }
                 }
 
-                return TextCluster(
-                    id: idx,
+                let isUni = Self.isCropPerimeterUniform(cgImage: cgImage, box: uBox, threshold: 0.78)
+                guard Self.isPlausibleComicText(
+                    resolvedText,
+                    hasBubble: false,
+                    isUniformBg: isUni,
+                    visionConf: avgConf,
+                    hasVision: true
+                ) else {
+                    return nil
+                }
+
+                return BuiltCluster(
                     box: uBox,
-                    text: resolvedText,
-                    isVertical: avgV,
                     bubbleBox: nil,
-                    lineBoxes: ordered.map(\.rect)
+                    lineBoxes: ordered.map(\.rect),
+                    text: resolvedText,
+                    isVertical: avgV
                 )
             }
-            return (clusters, strokeMask)
+            return (Self.finalizeClusters(builtVision, verticalMangaText: verticalMangaText), strokeMask)
         }
 
-        // 3. Construct tight OCR targets without dropping RT-DETR `text_bubble` or `dbLineBoxes`!
+        // 3. EasyComix SinglePagePipeline 5-step combination & clustering
         struct OcrTarget {
             let ocrCropRect: CGRect
             let layoutBubbleBox: CGRect?
@@ -541,76 +979,165 @@ final class MangaVisionInpainter {
             let isFreeText: Bool
         }
 
-        var targets: [OcrTarget] = []
+        var rawCandidates: [OcrTarget] = []
         var usedDbIndices = Set<Int>()
-        let bubbleBoxes = deduplicateBoxes(rtdetrRes?.bubbleBoxes ?? [], iouThresh: 0.65)
-        let textBubbleBoxes = deduplicateBoxes((rtdetrRes?.textBoxes ?? []) + (segRes?.textBoxes ?? []), iouThresh: 0.60)
-        let freeTextBoxes = deduplicateBoxes(rtdetrRes?.freeTextBoxes ?? [], iouThresh: 0.58)
-        var usedTextBubbleIndices = Set<Int>()
+        // Step 1: Order & deduplicate RT-DETR speech bubbles (class 1 >= 0.70) and free-texts (class 2 >= 0.70).
+        let rawBubbles: [CGRect] = rtdetrRes?.bubbleBoxes ?? []
+        let sortedRawBubbles = rawBubbles.sorted { a, b in
+            if abs(a.midY - b.midY) > 40 { return a.midY < b.midY }
+            return verticalMangaText ? (a.maxX > b.maxX) : (a.minX < b.minX)
+        }
+        let bubbleBoxes = deduplicateBoxes(sortedRawBubbles, iouThresh: 0.55)
+        let segOrFree = (detectorModelId == "comic-text-detector")
+            ? (rtdetrRes?.freeTextBoxes ?? []) + (segRes?.textBoxes ?? [])
+            : (rtdetrRes?.freeTextBoxes ?? [])
+        let freeTextBoxes = deduplicateBoxes(segOrFree, iouThresh: 0.52)
 
-        // 3a. Bubbles first: extract tight `text_bubble` crops inside each bubble (supports double bubbles!).
+        func mergeCloseInnerRects(_ rects: [CGRect], inside bubble: CGRect) -> [CGRect] {
+            guard rects.count > 1 else { return rects }
+            let n = rects.count
+            var parent = Array(0..<n)
+            func find(_ x: Int) -> Int {
+                var v = x
+                while parent[v] != v { parent[v] = parent[parent[v]]; v = parent[v] }
+                return v
+            }
+            func unite(_ a: Int, _ b: Int) {
+                let ra = find(a), rb = find(b)
+                if ra != rb { parent[rb] = ra }
+            }
+            let minDim = min(bubble.width, bubble.height)
+            let gapLimit = max(28.0, minDim * 0.25)
+            for i in 0..<n {
+                for j in (i + 1)..<n {
+                    let a = rects[i], b = rects[j]
+                    if a.intersects(b) {
+                        unite(i, j)
+                        continue
+                    }
+                    let dx = max(0, max(a.minX - b.maxX, b.minX - a.maxX))
+                    let dy = max(0, max(a.minY - b.maxY, b.minY - a.maxY))
+                    let hOverlap = max(a.minX, b.minX) <= min(a.maxX, b.maxX)
+                    let vOverlap = max(a.minY, b.minY) <= min(a.maxY, b.maxY)
+                    if (dx <= gapLimit && dy <= gapLimit)
+                        || (hOverlap && dy <= max(32.0, bubble.height * 0.26))
+                        || (vOverlap && dx <= max(28.0, bubble.width * 0.24)) {
+                        unite(i, j)
+                    }
+                }
+            }
+            var grouped: [Int: [CGRect]] = [:]
+            for i in 0..<n { grouped[find(i), default: []].append(rects[i]) }
+            return grouped.values.map { grp in grp.reduce(CGRect.null) { $0.union($1) } }
+        }
+
+        func partitionDoubleBubbleSlice(for index: Int, in innerRects: [CGRect], within bubble: CGRect) -> CGRect {
+            guard innerRects.count > 1 else { return bubble }
+            let me = innerRects[index]
+            var slice = bubble
+            for (j, other) in innerRects.enumerated() where j != index {
+                let dx = abs(me.midX - other.midX)
+                let dy = abs(me.midY - other.midY)
+                if dx >= dy {
+                    let splitX: CGFloat = (me.maxX <= other.minX)
+                        ? (me.maxX + other.minX) * 0.5
+                        : (me.minX >= other.maxX ? (other.maxX + me.minX) * 0.5 : (me.midX + other.midX) * 0.5)
+                    if me.midX < other.midX {
+                        let clippedMaxX = min(slice.maxX, max(me.midX + 8.0, splitX - 2.0))
+                        slice = CGRect(x: slice.minX, y: slice.minY, width: max(12.0, clippedMaxX - slice.minX), height: slice.height)
+                    } else {
+                        let clippedMinX = max(slice.minX, min(me.midX - 8.0, splitX + 2.0))
+                        slice = CGRect(x: clippedMinX, y: slice.minY, width: max(12.0, slice.maxX - clippedMinX), height: slice.height)
+                    }
+                } else {
+                    let splitY: CGFloat = (me.maxY <= other.minY)
+                        ? (me.maxY + other.minY) * 0.5
+                        : (me.minY >= other.maxY ? (other.maxY + me.minY) * 0.5 : (me.midY + other.midY) * 0.5)
+                    if me.midY < other.midY {
+                        let clippedMaxY = min(slice.maxY, max(me.midY + 6.0, splitY - 2.0))
+                        slice = CGRect(x: slice.minX, y: slice.minY, width: slice.width, height: max(12.0, clippedMaxY - slice.minY))
+                    } else {
+                        let clippedMinY = max(slice.minY, min(me.midY - 6.0, splitY + 2.0))
+                        slice = CGRect(x: slice.minX, y: clippedMinY, width: slice.width, height: max(12.0, slice.maxY - clippedMinY))
+                    }
+                }
+            }
+            let clamped = slice.intersection(bubble)
+            return clamped.isNull ? me.insetBy(dx: -8, dy: -8).intersection(bubble) : clamped
+        }
+
+        // Step 2: Associate PPOCRDet lines to matching RT-DETR bubbles (EasyComix Step 2).
         for bubble in bubbleBoxes {
             let expandedBubble = bubble.insetBy(dx: -4, dy: -4)
-            var innerTextIndices: [Int] = []
-            for (tIdx, tb) in textBubbleBoxes.enumerated() where !usedTextBubbleIndices.contains(tIdx) {
-                if expandedBubble.contains(CGPoint(x: tb.midX, y: tb.midY)) || ioa(tb, inside: expandedBubble) >= 0.45 {
-                    innerTextIndices.append(tIdx)
-                }
-            }
-            innerTextIndices.forEach { usedTextBubbleIndices.insert($0) }
-
-            var innerDbIndices: [Int] = []
+            var matchedDbIndices: [Int] = []
             for (dIdx, db) in dbLineBoxes.enumerated() where !usedDbIndices.contains(dIdx) {
-                if expandedBubble.contains(CGPoint(x: db.midX, y: db.midY)) || ioa(db, inside: expandedBubble) >= 0.45 {
-                    innerDbIndices.append(dIdx)
+                if expandedBubble.contains(CGPoint(x: db.midX, y: db.midY)) || ioa(db, inside: expandedBubble) >= 0.40 {
+                    matchedDbIndices.append(dIdx)
                 }
             }
 
-            if !innerTextIndices.isEmpty {
-                let innerRects = deduplicateBoxes(innerTextIndices.map { textBubbleBoxes[$0] }, iouThresh: 0.62)
-                for tb in innerRects {
-                    var tbLines: [CGRect] = []
-                    for dIdx in innerDbIndices where !usedDbIndices.contains(dIdx) {
-                        let db = dbLineBoxes[dIdx]
-                        if tb.insetBy(dx: -8, dy: -8).contains(CGPoint(x: db.midX, y: db.midY)) || ioa(db, inside: tb.insetBy(dx: -8, dy: -8)) >= 0.45 {
-                            tbLines.append(db)
-                            usedDbIndices.insert(dIdx)
+            if !matchedDbIndices.isEmpty {
+                matchedDbIndices.forEach { usedDbIndices.insert($0) }
+                let matchedDb = matchedDbIndices.map { dbLineBoxes[$0] }
+                if !groupSpeechBubbles {
+                    for line in matchedDb {
+                        let crop = line.insetBy(dx: -4, dy: -4).intersection(bubble).intersection(imgBounds)
+                        if crop.width >= 6, crop.height >= 6 {
+                            rawCandidates.append(OcrTarget(
+                                ocrCropRect: crop,
+                                layoutBubbleBox: line.insetBy(dx: -6, dy: -6).intersection(bubble),
+                                lineBoxes: [line],
+                                isFreeText: false
+                            ))
                         }
                     }
-                    let crop = tb.insetBy(dx: -4, dy: -4).intersection(imgBounds)
-                    let layoutBox = (innerRects.count == 1)
-                        ? bubble
-                        : tb.insetBy(dx: -10, dy: -10).intersection(bubble)
-                    if crop.width >= 10, crop.height >= 10 {
-                        targets.append(OcrTarget(
-                            ocrCropRect: crop,
-                            layoutBubbleBox: layoutBox.isNull ? bubble : layoutBox,
-                            lineBoxes: tbLines,
-                            isFreeText: false
-                        ))
+                } else {
+                    let innerGroups = mergeCloseInnerRects(matchedDb, inside: bubble)
+                    if innerGroups.count <= 1 {
+                        let uBox = matchedDb.reduce(CGRect.null) { $0.union($1) }
+                        let crop = uBox.insetBy(dx: -4, dy: -4).intersection(bubble.insetBy(dx: -2, dy: -2)).intersection(imgBounds)
+                        if crop.width >= 8, crop.height >= 8 {
+                            rawCandidates.append(OcrTarget(
+                                ocrCropRect: crop,
+                                layoutBubbleBox: bubble,
+                                lineBoxes: matchedDb,
+                                isFreeText: false
+                            ))
+                        }
+                    } else {
+                        for (gIdx, grpRect) in innerGroups.enumerated() {
+                            let grpLines = matchedDb.filter { db in
+                                grpRect.insetBy(dx: -4, dy: -4).intersects(db)
+                            }
+                            let linesToUse = grpLines.isEmpty ? [grpRect] : grpLines
+                            let layoutBox = partitionDoubleBubbleSlice(for: gIdx, in: innerGroups, within: bubble)
+                            let crop = grpRect.insetBy(dx: -4, dy: -4).intersection(layoutBox.isNull ? bubble : layoutBox).intersection(imgBounds)
+                            if crop.width >= 8, crop.height >= 8 {
+                                rawCandidates.append(OcrTarget(
+                                    ocrCropRect: crop,
+                                    layoutBubbleBox: layoutBox.isNull ? bubble : layoutBox,
+                                    lineBoxes: linesToUse,
+                                    isFreeText: false
+                                ))
+                            }
+                        }
                     }
                 }
-                innerDbIndices.forEach { usedDbIndices.insert($0) }
-            } else if !innerDbIndices.isEmpty {
-                let matchedDb = innerDbIndices.map { dbLineBoxes[$0] }
-                innerDbIndices.forEach { usedDbIndices.insert($0) }
-                let dbUnion = matchedDb.reduce(CGRect.null) { $0.union($1) }
-                let crop = dbUnion.insetBy(dx: -4, dy: -4).intersection(imgBounds)
-                if crop.width >= 10, crop.height >= 10 {
-                    targets.append(OcrTarget(
-                        ocrCropRect: crop,
-                        layoutBubbleBox: bubble,
-                        lineBoxes: matchedDb,
-                        isFreeText: false
-                    ))
-                }
             } else {
-                // Inner 82% of bubble avoids dark perimeter strokes diluting OCR crop.
-                let insetX = bubble.width * 0.09
-                let insetY = bubble.height * 0.09
-                let crop = bubble.insetBy(dx: insetX, dy: insetY).intersection(imgBounds)
-                if crop.width >= 12, crop.height >= 12 {
-                    targets.append(OcrTarget(
+                // Blank-bubble guard: never emit an empty/overlapping/oversized bubble unless perimeter is uniform AND inner strokes pass Laplacian variance.
+                let innerUniformRect = bubble.insetBy(dx: bubble.width * 0.06, dy: bubble.height * 0.06)
+                let innerStrokeRect = bubble.insetBy(dx: bubble.width * 0.12, dy: bubble.height * 0.12)
+                let overlapsExistingCandidate = rawCandidates.contains { t in
+                    let region = t.layoutBubbleBox ?? t.ocrCropRect
+                    return isDuplicateBox(bubble, region) || overlapFraction(bubble, region) >= 0.25
+                }
+                let isReasonableBlankBubble = bubble.width <= imgW * 0.85 && bubble.height <= imgH * 0.42
+                if !overlapsExistingCandidate && isReasonableBlankBubble,
+                   innerStrokeRect.width >= 10, innerStrokeRect.height >= 10,
+                   Self.isCropPerimeterUniform(cgImage: cgImage, box: innerUniformRect, threshold: 0.85),
+                   Self.laplacianEdgeVariance(cgImage: cgImage, box: innerStrokeRect) >= 0.005 {
+                    let crop = bubble.insetBy(dx: -2, dy: -2).intersection(imgBounds)
+                    rawCandidates.append(OcrTarget(
                         ocrCropRect: crop,
                         layoutBubbleBox: bubble,
                         lineBoxes: [],
@@ -620,26 +1147,26 @@ final class MangaVisionInpainter {
             }
         }
 
-        // 3b. Uncovered `text_bubble` / Seg regions + `text_free` boxes
-        let leftoverTextBubbles = textBubbleBoxes.enumerated().compactMap { usedTextBubbleIndices.contains($0.offset) ? nil : $0.element }
-        let rawFreeCandidates = deduplicateBoxes(leftoverTextBubbles + freeTextBoxes, iouThresh: 0.52)
-        for fb in rawFreeCandidates {
-            let coveredByExisting = targets.contains { t in
-                ioa(fb, inside: t.layoutBubbleBox ?? t.ocrCropRect) >= 0.55
+        // Step 2b: Associate unmatched PPOCRDet lines to strong RT-DETR free-text boxes
+        for fb in freeTextBoxes {
+            let covered = rawCandidates.contains { t in
+                let region = t.layoutBubbleBox ?? t.ocrCropRect
+                return isDuplicateBox(fb, region) || (region.contains(CGPoint(x: fb.midX, y: fb.midY)) && overlapFraction(fb, region) >= 0.35)
             }
-            if coveredByExisting { continue }
-
+            if covered { continue }
             var matchedDb: [CGRect] = []
             for (dIdx, db) in dbLineBoxes.enumerated() where !usedDbIndices.contains(dIdx) {
                 let exp = fb.insetBy(dx: -6, dy: -6)
-                if exp.contains(CGPoint(x: db.midX, y: db.midY)) || ioa(db, inside: exp) >= 0.45 {
+                if exp.contains(CGPoint(x: db.midX, y: db.midY)) || ioa(db, inside: exp) >= 0.40 {
                     matchedDb.append(db)
                     usedDbIndices.insert(dIdx)
                 }
             }
-            let crop = fb.insetBy(dx: -4, dy: -4).intersection(imgBounds)
-            if crop.width >= 10, crop.height >= 10 {
-                targets.append(OcrTarget(
+            let crop = (matchedDb.isEmpty ? fb : matchedDb.reduce(CGRect.null) { $0.union($1) })
+                .insetBy(dx: -4, dy: -4)
+                .intersection(imgBounds)
+            if crop.width >= 8, crop.height >= 8 {
+                rawCandidates.append(OcrTarget(
                     ocrCropRect: crop,
                     layoutBubbleBox: nil,
                     lineBoxes: matchedDb,
@@ -648,18 +1175,36 @@ final class MangaVisionInpainter {
             }
         }
 
-        // 3c. Rescue orphan `PPOCRDet` lines missed by RT-DETR (e.g. small free text or extreme aspect crops)
+        // Step 3: Filter & cluster orphan PPOCRDet lines (EasyComix 0x10020a938: height > 0.015 or aspect > 2.0 or Japanese).
+        let pageMaybeJa = (offlineSourceLanguage == "ja" || verticalMangaText)
         let orphanDbRects = dbLineBoxes.enumerated().compactMap { idx, db -> CGRect? in
             if usedDbIndices.contains(idx) { return nil }
-            let covered = targets.contains { ioa(db, inside: $0.layoutBubbleBox ?? $0.ocrCropRect) >= 0.35 }
-            return covered ? nil : db
+            let covered = rawCandidates.contains { t in
+                let region = t.layoutBubbleBox ?? t.ocrCropRect
+                return isDuplicateBox(db, region) || ioa(db, inside: region) >= 0.50
+            }
+            if covered { return nil }
+            if db.width > imgW * 0.88 && db.height < 14 { return nil }
+            let normH = db.height / max(1.0, imgH)
+            let aspectWH = db.width / max(1.0, db.height)
+            let isVertLine = db.height > db.width * 1.15
+            if normH <= 0.015 && aspectWH <= 2.0 && !(pageMaybeJa && (offlineSourceLanguage == "ja" || isVertLine)) {
+                return nil
+            }
+            return db
         }
-        for grp in groupNearbyRects(orphanDbRects) {
+        let orphanGroups = groupSpeechBubbles ? groupNearbyRects(orphanDbRects) : orphanDbRects.map { [$0] }
+        for grp in orphanGroups {
             let uBox = grp.reduce(CGRect.null) { $0.union($1) }
-            guard uBox.width >= 10, uBox.height >= 8 else { continue }
-            if uBox.width > imgW * 0.88 && uBox.height < 18 { continue }
+            guard uBox.width >= 8, uBox.height >= 8 else { continue }
+            if rawCandidates.contains(where: {
+                let region = $0.layoutBubbleBox ?? $0.ocrCropRect
+                return isDuplicateBox(uBox, region) || ioa(uBox, inside: region) >= 0.55
+            }) {
+                continue
+            }
             let crop = uBox.insetBy(dx: -4, dy: -4).intersection(imgBounds)
-            targets.append(OcrTarget(
+            rawCandidates.append(OcrTarget(
                 ocrCropRect: crop,
                 layoutBubbleBox: nil,
                 lineBoxes: grp,
@@ -667,60 +1212,26 @@ final class MangaVisionInpainter {
             ))
         }
 
-        // 3d. Also rescue any strong Apple Vision observations not covered by AI targets (e.g. heavily stylized SFX)
-        let orphanVision = visionRawList.filter { obs in
-            !targets.contains { t in
-                let region = (t.layoutBubbleBox ?? t.ocrCropRect).insetBy(dx: -6, dy: -6)
-                return region.contains(CGPoint(x: obs.rect.midX, y: obs.rect.midY)) || ioa(obs.rect, inside: region) >= 0.35
+        // Step 4: EasyComix 3x3 Laplacian Edge Variance filter (var >= 0.005 || aspect >= 1.5).
+        let targets: [OcrTarget] = rawCandidates.filter { cand in
+            let evalRect = (cand.lineBoxes.isEmpty
+                ? cand.ocrCropRect
+                : cand.lineBoxes.reduce(CGRect.null) { $0.union($1) }).intersection(imgBounds)
+            guard !evalRect.isNull, evalRect.width >= 6, evalRect.height >= 6 else { return false }
+            let aspect = max(evalRect.width, evalRect.height) / max(1.0, min(evalRect.width, evalRect.height))
+            let edgeVar = Self.laplacianEdgeVariance(cgImage: cgImage, box: evalRect)
+            if edgeVar >= 0.005 { return true }
+            if aspect >= 1.5 {
+                // Keep thin lines that still exhibit plausible glyph contrast; drops smooth horizontal ribbons/borders.
+                return cand.layoutBubbleBox != nil
+                    || edgeVar >= 0.0022
+                    || Self.hasPlausibleGlyphContrast(cgImage: cgImage, box: evalRect, isInsideBubble: false)
             }
-        }
-        if !orphanVision.isEmpty {
-            let grpRects = groupNearbyRects(orphanVision.map(\.rect))
-            for grp in grpRects {
-                let uBox = grp.reduce(CGRect.null) { $0.union($1) }
-                guard uBox.width >= 10, uBox.height >= 10 else { continue }
-                let crop = uBox.insetBy(dx: -4, dy: -4).intersection(imgBounds)
-                targets.append(OcrTarget(
-                    ocrCropRect: crop,
-                    layoutBubbleBox: nil,
-                    lineBoxes: grp,
-                    isFreeText: true
-                ))
-            }
+            return false
         }
 
-        // 4. Determine Page Script for RoutingOCR
+        // Step 5: Lightweight script detection strictly on validated crops + RoutingOCR
         enum PageScript { case japanese, korean, chinese, latin }
-
-        let visionHasKana = visionRawList.contains { hasKana($0.text) }
-        let visionHasHangul = visionRawList.contains { hasHangul($0.text) }
-        let visionHasHan = visionRawList.contains { hasHan($0.text) }
-        let verticalTargetCount = targets.filter { $0.ocrCropRect.height > $0.ocrCropRect.width * 1.12 }.count
-        let pageLooksVerticalManga = !targets.isEmpty && (verticalTargetCount * 2 >= targets.count)
-
-        let pageScript: PageScript = {
-            if offlineSourceLanguage == "ja" { return .japanese }
-            if offlineSourceLanguage == "ko" { return .korean }
-            if offlineSourceLanguage == "zh-Hans" { return .chinese }
-            if offlineSourceLanguage == "en" { return .latin }
-            if visionHasHangul { return .korean }
-            if visionHasKana { return .japanese }
-            if visionHasHan {
-                return (verticalMangaText && pageLooksVerticalManga) ? .japanese : .chinese
-            }
-            if verticalMangaText && pageLooksVerticalManga && visionRawList.allSatisfy({ $0.confidence < 0.65 }) {
-                return .japanese
-            }
-            return .latin
-        }()
-
-        // Helper: find matching Apple Vision observations inside a target crop
-        func visionMatches(in rect: CGRect) -> [RawObs] {
-            let expanded = rect.insetBy(dx: -6, dy: -6)
-            return visionRawList.filter { obs in
-                expanded.contains(CGPoint(x: obs.rect.midX, y: obs.rect.midY)) || ioa(obs.rect, inside: expanded) >= 0.40
-            }
-        }
 
         func runAppleVisionSub(crop: CGImage, langs: [String], autoDetect: Bool, correction: Bool) -> (text: String, confidence: Float)? {
             let upscale = Self.upscaleForTightOcrIfNeeded(crop) ?? crop
@@ -734,7 +1245,7 @@ final class MangaVisionInpainter {
             let items = (req.results ?? []).compactMap { obs -> (CGRect, String, Float)? in
                 guard let top = obs.topCandidates(1).first else { return nil }
                 let s = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !s.isEmpty, top.confidence >= 0.08 else { return nil }
+                guard !s.isEmpty, top.confidence >= 0.25 else { return nil }
                 return (obs.boundingBox, s, top.confidence)
             }
             guard !items.isEmpty else { return nil }
@@ -747,19 +1258,58 @@ final class MangaVisionInpainter {
             return (joined, avgConf)
         }
 
+        var autoProbeSamples: [String] = []
+        if offlineSourceLanguage == "auto" && (ocrEngine == "auto") && !targets.isEmpty {
+            let sampleTargets = targets.prefix(6)
+            for t in sampleTargets {
+                let cRect = t.ocrCropRect.intersection(imgBounds).integral
+                guard cRect.width >= 10, cRect.height >= 10, let sub = cgImage.cropping(to: cRect) else { continue }
+                if let probe = runAppleVisionSub(crop: sub, langs: ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"], autoDetect: true, correction: false),
+                   probe.confidence >= 0.32 {
+                    autoProbeSamples.append(probe.text)
+                }
+            }
+        }
+
+        let probeHasKana = autoProbeSamples.contains { hasKana($0) }
+        let probeHasHangul = autoProbeSamples.contains { hasHangul($0) }
+        let probeHasHan = autoProbeSamples.contains { hasHan($0) }
+        let probeHasReadableLatin = autoProbeSamples.contains {
+            isPureAsciiPrintable($0) && Self.analyzeTextStats($0).maxConsecutiveLatinLetters >= 2
+        }
+        let verticalTargetsCount = targets.filter { $0.ocrCropRect.height > $0.ocrCropRect.width * 1.15 }.count
+        let pageLooksVerticalManga = !targets.isEmpty && (verticalTargetsCount * 2 >= targets.count)
+
+        let pageScript: PageScript = {
+            if offlineSourceLanguage == "ja" { return .japanese }
+            if offlineSourceLanguage == "ko" { return .korean }
+            if offlineSourceLanguage == "zh-Hans" { return .chinese }
+            if offlineSourceLanguage == "en" { return .latin }
+            if probeHasHangul { return .korean }
+            if probeHasKana { return .japanese }
+            if probeHasHan {
+                return (verticalMangaText && pageLooksVerticalManga) ? .japanese : .chinese
+            }
+            if probeHasReadableLatin {
+                return .latin
+            }
+            if verticalMangaText && verticalTargetsCount > 0 {
+                return .japanese
+            }
+            return .latin
+        }()
+
         func recognizeLinesWithPPOCR(lines: [CGRect], fallbackRect: CGRect, fallbackLangs: [String]) -> String? {
             let rects = orderedLines(lines.isEmpty ? [fallbackRect] : lines, isVertical: false)
             var pieces: [String] = []
-            var confSum: Float = 0
             for r in rects {
                 let cRect = r.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
-                guard cRect.width >= 8, cRect.height >= 6, let lineCg = cgImage.cropping(to: cRect) else { continue }
-                if let res = PPOCRRecCoreML.shared.recognize(cropCgImage: lineCg), res.confidence >= 0.35 {
+                guard cRect.width >= 10, cRect.height >= 8, let lineCg = cgImage.cropping(to: cRect) else { continue }
+                if let res = PPOCRRecCoreML.shared.recognize(cropCgImage: lineCg), res.confidence >= 0.45 {
                     pieces.append(res.text)
-                    confSum += res.confidence
-                } else if let vis = runAppleVisionSub(crop: lineCg, langs: fallbackLangs, autoDetect: false, correction: false) {
+                } else if let vis = runAppleVisionSub(crop: lineCg, langs: fallbackLangs, autoDetect: false, correction: false),
+                          vis.confidence >= 0.35 {
                     pieces.append(vis.text)
-                    confSum += vis.confidence
                 }
             }
             let joined = pieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -776,10 +1326,11 @@ final class MangaVisionInpainter {
             var pieces: [String] = []
             for r in rects {
                 let cRect = r.insetBy(dx: -2, dy: -2).intersection(imgBounds).integral
-                guard cRect.width >= 8, cRect.height >= 6, let lineCg = cgImage.cropping(to: cRect) else { continue }
-                if let ko = BrainOcrCoreML.shared.recognize(cropCgImage: lineCg), ko.confidence >= 0.42 {
+                guard cRect.width >= 10, cRect.height >= 8, let lineCg = cgImage.cropping(to: cRect) else { continue }
+                if let ko = BrainOcrCoreML.shared.recognize(cropCgImage: lineCg), ko.confidence >= 0.50 {
                     pieces.append(ko.text)
-                } else if let vis = runAppleVisionSub(crop: lineCg, langs: ["ko-KR", "en-US"], autoDetect: false, correction: true) {
+                } else if let vis = runAppleVisionSub(crop: lineCg, langs: ["ko-KR", "en-US"], autoDetect: false, correction: true),
+                          vis.confidence >= 0.35 {
                     pieces.append(vis.text)
                 }
             }
@@ -792,41 +1343,50 @@ final class MangaVisionInpainter {
             return nil
         }
 
-        // 5. Run RoutingOCR across all targets
-        struct BuiltCluster {
-            let box: CGRect
-            let bubbleBox: CGRect?
-            let lineBoxes: [CGRect]
-            let text: String
-            let isVertical: Bool
-        }
-
+        // Step 6: Run RoutingOCR across all Step 1..4 validated targets
         var built: [BuiltCluster] = []
         for target in targets {
             let cropRect = target.ocrCropRect.intersection(imgBounds).integral
-            guard cropRect.width >= 10, cropRect.height >= 10,
+            guard cropRect.width >= 6, cropRect.height >= 6,
                   let subCg = cgImage.cropping(to: cropRect) else {
                 continue
             }
 
-            let matchingVision = visionMatches(in: cropRect)
-            let visionJoined = matchingVision.sorted {
-                if abs($0.rect.minY - $1.rect.minY) > 12 { return $0.rect.minY < $1.rect.minY }
-                return $0.rect.minX < $1.rect.minX
-            }.map(\.text).joined(separator: " ")
-            let visionConf: Float = matchingVision.isEmpty
-                ? 0
-                : matchingVision.map(\.confidence).reduce(0, +) / Float(matchingVision.count)
             let isVerticalCrop = cropRect.height > cropRect.width * 1.08
+            let hasBubble = target.layoutBubbleBox != nil
+            let isUniformBg = hasBubble || Self.isCropPerimeterUniform(cgImage: cgImage, box: cropRect, threshold: 0.78)
 
             var recognized: String?
+            var cropVisionConf: Float = 0
+            var cropHasVision = false
+
+            func recognizeLatinWithPPOCR() -> String? {
+                // Prioritize PPOCRRec line-by-line (matching EasyComix's multilingualRecognizer = PPOCRTextRecognizer),
+                // falling back to clean Apple Vision only when PPOCRRec is unavailable or returns empty.
+                if PPOCRRecCoreML.shared.isAvailable,
+                   let ppText = recognizeLinesWithPPOCR(lines: target.lineBoxes, fallbackRect: cropRect, fallbackLangs: ["en-US"]),
+                   !ppText.isEmpty {
+                    return ppText
+                }
+                if let vis = runAppleVisionSub(crop: subCg, langs: ["en-US"], autoDetect: false, correction: true) {
+                    cropVisionConf = vis.confidence
+                    cropHasVision = true
+                    return vis.text
+                }
+                return nil
+            }
+
             switch ocrEngine {
             case "manga-ocr":
                 if MangaOcrService.shared.isModelReady {
                     recognized = MangaOcrService.shared.recognize(cropCgImage: subCg)
                 }
                 if (recognized ?? "").isEmpty {
-                    recognized = !visionJoined.isEmpty ? visionJoined : runAppleVisionSub(crop: subCg, langs: ["ja-JP", "en-US"], autoDetect: false, correction: true)?.text
+                    if let vis = runAppleVisionSub(crop: subCg, langs: ["ja-JP", "en-US"], autoDetect: false, correction: true) {
+                        recognized = vis.text
+                        cropVisionConf = vis.confidence
+                        cropHasVision = true
+                    }
                 }
             case "pp-ocr":
                 recognized = recognizeLinesWithPPOCR(
@@ -837,34 +1397,24 @@ final class MangaVisionInpainter {
             case "brain-ocr":
                 recognized = recognizeLinesWithBrainOcr(lines: target.lineBoxes, fallbackRect: cropRect)
             case "apple-vision":
-                if !visionJoined.isEmpty {
-                    recognized = visionJoined
-                } else {
-                    recognized = runAppleVisionSub(
-                        crop: subCg,
-                        langs: ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"],
-                        autoDetect: true,
-                        correction: false
-                    )?.text
+                if let vis = runAppleVisionSub(crop: subCg, langs: ["ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "en-US"], autoDetect: true, correction: false) {
+                    recognized = vis.text
+                    cropVisionConf = vis.confidence
+                    cropHasVision = true
                 }
-            default: // "auto" RoutingOCR
-                // Preserve high-confidence horizontal ASCII SFX/English even inside non-English comics.
-                if pageScript != .latin && !isVerticalCrop && isPureAsciiPrintable(visionJoined) && visionConf >= 0.72 {
-                    recognized = visionJoined
-                    break
-                }
+            default: // "auto" RoutingOCR (EasyComix: ja -> MangaOCR, ko -> BrainOCR, zh/en -> PPOCRRec primary)
                 switch pageScript {
                 case .japanese:
-                    if !target.isFreeText || isVerticalCrop || visionJoined.isEmpty || visionConf < 0.75 || hasKana(visionJoined) || hasHan(visionJoined) {
+                    if MangaOcrService.shared.isModelReady {
                         recognized = MangaOcrService.shared.recognize(cropCgImage: subCg)
                     }
                     if (recognized ?? "").isEmpty {
                         if !isVerticalCrop && PPOCRRecCoreML.shared.isAvailable {
                             recognized = recognizeLinesWithPPOCR(lines: target.lineBoxes, fallbackRect: cropRect, fallbackLangs: ["ja-JP", "en-US"])
-                        } else if !visionJoined.isEmpty {
-                            recognized = visionJoined
-                        } else {
-                            recognized = runAppleVisionSub(crop: subCg, langs: ["ja-JP", "en-US"], autoDetect: false, correction: true)?.text
+                        } else if let vis = runAppleVisionSub(crop: subCg, langs: ["ja-JP", "en-US"], autoDetect: false, correction: true) {
+                            recognized = vis.text
+                            cropVisionConf = vis.confidence
+                            cropHasVision = true
                         }
                     }
                 case .korean:
@@ -872,44 +1422,57 @@ final class MangaVisionInpainter {
                         recognized = recognizeLinesWithBrainOcr(lines: target.lineBoxes, fallbackRect: cropRect)
                     }
                     if (recognized ?? "").isEmpty {
-                        recognized = !visionJoined.isEmpty ? visionJoined : runAppleVisionSub(crop: subCg, langs: ["ko-KR", "en-US"], autoDetect: false, correction: true)?.text
+                        if let vis = runAppleVisionSub(crop: subCg, langs: ["ko-KR", "en-US"], autoDetect: false, correction: true) {
+                            recognized = vis.text
+                            cropVisionConf = vis.confidence
+                            cropHasVision = true
+                        }
                     }
                 case .chinese:
                     if PPOCRRecCoreML.shared.isAvailable && (!target.lineBoxes.isEmpty || !isVerticalCrop) {
                         recognized = recognizeLinesWithPPOCR(lines: target.lineBoxes, fallbackRect: cropRect, fallbackLangs: ["zh-Hans", "zh-Hant", "en-US"])
                     }
                     if (recognized ?? "").isEmpty {
-                        recognized = !visionJoined.isEmpty ? visionJoined : runAppleVisionSub(crop: subCg, langs: ["zh-Hans", "zh-Hant", "en-US"], autoDetect: false, correction: true)?.text
+                        if let vis = runAppleVisionSub(crop: subCg, langs: ["zh-Hans", "zh-Hant", "en-US"], autoDetect: false, correction: true) {
+                            recognized = vis.text
+                            cropVisionConf = vis.confidence
+                            cropHasVision = true
+                        }
                     }
                 case .latin:
-                    let visionIsCleanAscii = !visionJoined.isEmpty && isPureAsciiPrintable(visionJoined) && visionConf >= 0.45
-                    if PPOCRRecCoreML.shared.isAvailable && !visionIsCleanAscii && (!target.lineBoxes.isEmpty || cropRect.width >= cropRect.height * 1.1) {
-                        recognized = recognizeLinesWithPPOCR(lines: target.lineBoxes, fallbackRect: cropRect, fallbackLangs: ["en-US"])
-                    }
-                    if (recognized ?? "").isEmpty || (visionIsCleanAscii && visionConf >= 0.55) {
-                        recognized = !visionJoined.isEmpty ? visionJoined : recognized
-                    }
-                    if (recognized ?? "").isEmpty {
-                        recognized = runAppleVisionSub(crop: subCg, langs: ["en-US"], autoDetect: false, correction: false)?.text
-                    }
+                    recognized = recognizeLatinWithPPOCR()
                 }
             }
 
             let finalText = (recognized ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !finalText.isEmpty else { continue }
+            guard Self.isPlausibleComicText(
+                finalText,
+                hasBubble: hasBubble,
+                isUniformBg: isUniformBg,
+                visionConf: cropVisionConf,
+                hasVision: cropHasVision
+            ) else {
+                continue
+            }
 
             let finalLineBoxes = orderedLines(
-                target.lineBoxes.isEmpty ? (matchingVision.isEmpty ? [cropRect] : matchingVision.map(\.rect)) : target.lineBoxes,
+                target.lineBoxes.isEmpty ? [cropRect] : target.lineBoxes,
                 isVertical: isVerticalCrop
             )
+            let detectedTextUnion: CGRect = target.lineBoxes.isEmpty
+                ? cropRect
+                : target.lineBoxes.reduce(CGRect.null) { $0.union($1) }
             let renderBox: CGRect = {
-                if !target.lineBoxes.isEmpty {
-                    return target.lineBoxes.reduce(CGRect.null) { $0.union($1) }
+                if let bubble = target.layoutBubbleBox, !detectedTextUnion.isNull, !detectedTextUnion.isEmpty {
+                    let safeBubbleInner = bubble.insetBy(dx: bubble.width * 0.04, dy: bubble.height * 0.04)
+                    let clampedCrop = cropRect.intersection(safeBubbleInner)
+                    let detArea = max(1.0, detectedTextUnion.width * detectedTextUnion.height)
+                    let cropArea = max(1.0, clampedCrop.width * clampedCrop.height)
+                    if !clampedCrop.isNull && cropArea <= detArea * 1.75 {
+                        return detectedTextUnion.union(clampedCrop)
+                    }
                 }
-                if !matchingVision.isEmpty {
-                    return matchingVision.reduce(CGRect.null) { $0.union($1.rect) }
-                }
-                return cropRect
+                return detectedTextUnion
             }()
 
             built.append(BuiltCluster(
@@ -921,24 +1484,7 @@ final class MangaVisionInpainter {
             ))
         }
 
-        let sorted = built.sorted { g1, g2 in
-            if abs(g1.box.minY - g2.box.minY) > 40 {
-                return g1.box.minY < g2.box.minY
-            }
-            return verticalMangaText ? (g1.box.maxX > g2.box.maxX) : (g1.box.minX < g2.box.minX)
-        }
-
-        let clusters = sorted.enumerated().map { idx, c in
-            TextCluster(
-                id: idx,
-                box: c.box,
-                text: c.text,
-                isVertical: c.isVertical,
-                bubbleBox: c.bubbleBox,
-                lineBoxes: c.lineBoxes
-            )
-        }
-
+        let clusters = Self.finalizeClusters(built, verticalMangaText: verticalMangaText)
         return (clusters, strokeMask)
     }
 
@@ -980,7 +1526,13 @@ final class MangaVisionInpainter {
         for cluster in clusters {
             let viText = (translations[cluster.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !viText.isEmpty else { continue }
-            let analysis = Self.analyzePerimeter(buffer: pixelBuffer, imgW: width, imgH: height, box: cluster.box)
+            let analysis = Self.analyzePerimeter(
+                buffer: pixelBuffer,
+                imgW: width,
+                imgH: height,
+                box: cluster.box,
+                hasBubble: cluster.bubbleBox != nil
+            )
             bubbleAnalyses[cluster.id] = analysis
             if !analysis.isUniformBubble {
                 hasNonUniformCluster = true
@@ -1037,6 +1589,18 @@ final class MangaVisionInpainter {
                         perimeterSamples: simpleSamples,
                         externalStrokeMask: effectiveStrokeMask
                     )
+                    if !handledByAiModel {
+                        handledByAiModel = AOTOnnxInpainter.shared.inpaintRegion(
+                            buffer: &pixelBuffer,
+                            imgW: width,
+                            imgH: height,
+                            box: cluster.box,
+                            isUniformBubble: false,
+                            perimeterAvgLum: avgLum,
+                            perimeterSamples: simpleSamples,
+                            externalStrokeMask: effectiveStrokeMask
+                        )
+                    }
                 }
 
                 if !handledByAiModel {
@@ -1082,6 +1646,8 @@ final class MangaVisionInpainter {
             UIImage(cgImage: cleanedCgImage).draw(in: CGRect(origin: .zero, size: imgSize))
 
             let resolutionFactor = max(1.0, CGFloat(width) / 390.0)
+            let imgBounds = CGRect(origin: .zero, size: imgSize)
+            var pendingDraws: [PendingTextDraw] = []
 
             for cluster in clusters {
                 let viText = (translations[cluster.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1094,10 +1660,20 @@ final class MangaVisionInpainter {
                     cluster: cluster,
                     analysis: analysis
                 )
-
-                let targetFontSize = Self.estimateTargetFontSize(
+                pendingDraws.append(PendingTextDraw(
                     cluster: cluster,
-                    drawRect: drawRect,
+                    text: viText,
+                    analysis: analysis,
+                    drawRect: drawRect
+                ))
+            }
+
+            Self.resolveOverlappingDrawRects(&pendingDraws, imgBounds: imgBounds)
+
+            for item in pendingDraws {
+                let targetFontSize = Self.estimateTargetFontSize(
+                    cluster: item.cluster,
+                    drawRect: item.drawRect,
                     preferredPtSize: preferredPtSize,
                     resolutionFactor: resolutionFactor,
                     autoFontSizeBySource: autoFontSizeBySource
@@ -1105,14 +1681,14 @@ final class MangaVisionInpainter {
 
                 Self.drawFittedVietnameseText(
                     in: rendererCtx.cgContext,
-                    text: viText,
-                    in: drawRect,
+                    text: item.text,
+                    in: item.drawRect,
                     preferredFontSize: targetFontSize,
                     resolutionFactor: resolutionFactor,
                     fontName: fontName,
-                    isUniformBubble: analysis.isUniformBubble,
-                    hasSpeechBubble: cluster.bubbleBox != nil,
-                    luminance: analysis.luminance,
+                    isUniformBubble: item.analysis.isUniformBubble,
+                    hasSpeechBubble: item.cluster.bubbleBox != nil,
+                    luminance: item.analysis.luminance,
                     comicUppercaseDialogue: comicUppercaseDialogue
                 )
             }
@@ -1161,7 +1737,8 @@ final class MangaVisionInpainter {
         buffer: [UInt8],
         imgW: Int,
         imgH: Int,
-        box: CGRect
+        box: CGRect,
+        hasBubble: Bool = true
     ) -> BgAnalysis {
         let minX = max(0, Int(box.minX) - 5)
         let maxX = min(imgW - 1, Int(box.maxX) + 5)
@@ -1203,7 +1780,7 @@ final class MangaVisionInpainter {
         let sorted = samples.sorted { $0.lum < $1.lum }
         let median = sorted[sorted.count / 2]
 
-        // Count how many perimeter pixels closely match the median color (true uniform speech bubble check)
+        // Count how many perimeter pixels closely match the median color (stricter for non-bubble free text near panel frames)
         var closeCount = 0
         for p in samples {
             let diff = abs(p.r - median.r) + abs(p.g - median.g) + abs(p.b - median.b)
@@ -1212,11 +1789,12 @@ final class MangaVisionInpainter {
             }
         }
         let closeRatio = Double(closeCount) / Double(samples.count)
+        let requiredRatio = hasBubble ? 0.84 : 0.92
 
         return BgAnalysis(
             medianRgb: median,
             luminance: CGFloat(median.lum) / 255.0,
-            isUniformBubble: closeRatio >= 0.84,
+            isUniformBubble: closeRatio >= requiredRatio,
             samples: samples
         )
     }
@@ -1324,6 +1902,75 @@ final class MangaVisionInpainter {
         }
     }
 
+    private struct PendingTextDraw {
+        let cluster: TextCluster
+        let text: String
+        let analysis: BgAnalysis
+        var drawRect: CGRect
+    }
+
+    /// Resolves any intersecting draw rectangles (e.g. tight compound bubbles or adjacent vertical columns)
+    /// along their dominant separation axis so Vietnamese text blocks never render overlapping each other.
+    private static func resolveOverlappingDrawRects(_ items: inout [PendingTextDraw], imgBounds: CGRect) {
+        guard items.count > 1 else { return }
+        let gutter: CGFloat = 4.0
+        for _ in 0..<4 {
+            var changed = false
+            for i in 0..<items.count {
+                for j in (i + 1)..<items.count {
+                    let r1 = items[i].drawRect
+                    let r2 = items[j].drawRect
+                    let inter = r1.intersection(r2)
+                    guard !inter.isNull, inter.width > 1.0, inter.height > 1.0 else { continue }
+
+                    let normDx = abs(r1.midX - r2.midX) / max(12.0, (r1.width + r2.width) * 0.5)
+                    let normDy = abs(r1.midY - r2.midY) / max(12.0, (r1.height + r2.height) * 0.5)
+
+                    let useHorizontalSplit: Bool
+                    if normDx < 0.10 && normDy < 0.10 {
+                        let u = r1.union(r2)
+                        useHorizontalSplit = u.width > u.height * 1.15
+                    } else {
+                        useHorizontalSplit = normDx > normDy
+                    }
+
+                    if useHorizontalSplit {
+                        let leftIdx = (r1.midX <= r2.midX) ? i : j
+                        let rightIdx = (leftIdx == i) ? j : i
+                        var left = items[leftIdx].drawRect
+                        var right = items[rightIdx].drawRect
+                        let minLeft = left.minX + 18.0
+                        let maxRight = right.maxX - 18.0
+                        guard minLeft + gutter < maxRight else { continue }
+                        var splitX = (left.midX + right.midX) * 0.5
+                        splitX = max(minLeft + gutter * 0.5, min(maxRight - gutter * 0.5, splitX))
+                        left = CGRect(x: left.minX, y: left.minY, width: max(18.0, (splitX - gutter * 0.5) - left.minX), height: left.height).intersection(imgBounds)
+                        right = CGRect(x: splitX + gutter * 0.5, y: right.minY, width: max(18.0, right.maxX - (splitX + gutter * 0.5)), height: right.height).intersection(imgBounds)
+                        items[leftIdx].drawRect = left
+                        items[rightIdx].drawRect = right
+                        changed = true
+                    } else {
+                        let topIdx = (r1.midY <= r2.midY) ? i : j
+                        let bottomIdx = (topIdx == i) ? j : i
+                        var top = items[topIdx].drawRect
+                        var bottom = items[bottomIdx].drawRect
+                        let minTop = top.minY + 14.0
+                        let maxBottom = bottom.maxY - 14.0
+                        guard minTop + gutter < maxBottom else { continue }
+                        var splitY = (top.midY + bottom.midY) * 0.5
+                        splitY = max(minTop + gutter * 0.5, min(maxBottom - gutter * 0.5, splitY))
+                        top = CGRect(x: top.minX, y: top.minY, width: top.width, height: max(14.0, (splitY - gutter * 0.5) - top.minY)).intersection(imgBounds)
+                        bottom = CGRect(x: bottom.minX, y: splitY + gutter * 0.5, width: bottom.width, height: max(14.0, bottom.maxY - (splitY + gutter * 0.5))).intersection(imgBounds)
+                        items[topIdx].drawRect = top
+                        items[bottomIdx].drawRect = bottom
+                        changed = true
+                    }
+                }
+            }
+            if !changed { break }
+        }
+    }
+
     /// Finds the safe padded rectangle inside a speech bubble (using 4-way uniform interior raycasting + optional RT-DETR contour)
     /// or returns a tight centered box over erased SFX/artwork text so Vietnamese text stays centered and inside its frame across all models.
     private static func resolveSafeTextRect(
@@ -1351,12 +1998,25 @@ final class MangaVisionInpainter {
 
         let rawInterior: CGRect
         if let detBubble = cluster.bubbleBox {
-            let detClamped = detBubble.insetBy(dx: 4, dy: 4).intersection(imgBounds)
+            let detClamped = detBubble.insetBy(dx: min(4, detBubble.width * 0.1), dy: min(4, detBubble.height * 0.1)).intersection(imgBounds)
             // Keep inside both detected oval contour and uniform pixel scan when valid
             let combined = scanned.union(cluster.box).intersection(detClamped)
-            rawInterior = (combined.width >= 24 && combined.height >= 20) ? combined : detClamped
+            rawInterior = (combined.width >= 16 && combined.height >= 16) ? combined : detClamped
         } else {
-            rawInterior = scanned
+            let escapedMargin = scanned.width > max(cluster.box.width * 2.2, 220)
+                || scanned.height > max(cluster.box.height * 2.2, 160)
+            if escapedMargin {
+                let tightW = min(scanned.width, max(cluster.box.width + 24, cluster.box.width * 1.25))
+                let tightH = min(scanned.height, max(cluster.box.height + 16, cluster.box.height * 1.25))
+                rawInterior = CGRect(
+                    x: cluster.box.midX - tightW * 0.5,
+                    y: cluster.box.midY - tightH * 0.5,
+                    width: tightW,
+                    height: tightH
+                ).intersection(imgBounds)
+            } else {
+                rawInterior = scanned
+            }
         }
 
         // Elliptical safe interior padding (15% per side) avoids curved bubble border intersections
@@ -1528,7 +2188,7 @@ final class MangaVisionInpainter {
         let userScale = max(0.75, min(1.45, CGFloat(preferredPtSize) / 14.0))
         let rawTarget = avgLineMetric * 0.80 * scriptFactor * userScale
 
-        let minAllowed = max(7.0, 5.0 * resolutionFactor)
+        let minAllowed = max(6.0, 2.8 * resolutionFactor)
         let boxCeiling = max(minAllowed, min(drawRect.height * 0.85, drawRect.width * 0.78))
         return max(minAllowed, min(boxCeiling, rawTarget))
     }
@@ -1582,7 +2242,7 @@ final class MangaVisionInpainter {
         }
 
         let words = renderText.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        let minFontSize = max(7.0, 5.0 * resolutionFactor)
+        let minFontSize = max(6.0, 2.8 * resolutionFactor)
         let maxFontSize = max(minFontSize, min(preferredFontSize, min(rect.height * 0.85, rect.width * 0.78)))
         let maxAllowedW = rect.width * 0.96
         let maxAllowedH = rect.height * 0.92
@@ -1624,6 +2284,16 @@ final class MangaVisionInpainter {
                 }
                 if hi - lo < 0.5 { break }
             }
+        } else {
+            // Packed small bubbles: shrink further so text stays strictly inside without colliding with neighbors.
+            let emergencyMin = max(5.0, 1.9 * resolutionFactor)
+            var fallbackSize = minFontSize * 0.82
+            while !best.fits && fallbackSize >= emergencyMin {
+                let probe = measure(at: fallbackSize)
+                best = probe
+                if probe.fits { break }
+                fallbackSize *= 0.82
+            }
         }
 
         let chosenFont = best.font
@@ -1637,7 +2307,7 @@ final class MangaVisionInpainter {
         )
 
         cgContext.saveGState()
-        cgContext.clip(to: rect.insetBy(dx: -16, dy: -16))
+        cgContext.clip(to: hasSpeechBubble ? rect.insetBy(dx: -4, dy: -3) : rect.insetBy(dx: -10, dy: -8))
 
         // Draw subtle rounded pill + soft halo behind free-text (matching clean webtoon overlay style)
         if !hasSpeechBubble {

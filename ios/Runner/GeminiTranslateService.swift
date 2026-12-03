@@ -73,6 +73,7 @@ final class GeminiTranslateService {
         Yêu cầu:
         - Dịch tự nhiên, đúng ngữ cảnh thoại truyện tranh, thật ngắn gọn súc tích để vừa khít khung bóng thoại nhỏ.
         - Sửa lỗi nhận diện OCR nhỏ nếu rõ ngữ cảnh (ví dụ ký tự gần giống).
+        - Nếu mục nào chỉ là ký tự nhiễu/rác hoặc dấu câu vô nghĩa do lỗi quét (không phải thoại hay từ có nghĩa), trả về "vi": "" (chuỗi rỗng).
         - Giữ nguyên id tương ứng và trả về JSON array đúng định dạng: [{"id": 0, "vi": "..."}].
 
         Danh sách câu cần dịch:

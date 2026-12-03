@@ -332,7 +332,7 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
 
         let prep = await prepareCleanSnapshot(keepHidden: false)
         let cropRect = prep.cropRect
-        let targetWidth = min(max(Double(cropRect.width) * 2.2, 720.0), 1080.0)
+        let targetWidth = min(max(Double(cropRect.width) * 2.6, 960.0), 1440.0)
         let snapshot = await takeCleanSnapshot(cropRect: cropRect, targetWidth: targetWidth)
         await restoreAfterSnapshot()
 
