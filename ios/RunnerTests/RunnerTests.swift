@@ -1330,4 +1330,99 @@ class RunnerTests: XCTestCase {
 
         withExtendedLifetime(mvc) {}
     }
+
+    func testQuietCutYPicksUniformGutterOverBusyPanel() throws {
+        let width = 320
+        let height = 600
+        let bytesPerRow = width * 4
+        var rgba = [UInt8](repeating: 255, count: height * bytesPerRow)
+
+        // Draw high-frequency alternating vertical stripes everywhere EXCEPT rows 260...320 (clean white gutter)
+        for y in 0..<height {
+            let isGutter = (y >= 260 && y <= 320)
+            guard !isGutter else { continue }
+            for x in 0..<width {
+                let off = y * bytesPerRow + x * 4
+                let v: UInt8 = (((x / 4) + (y / 3)) % 2 == 0) ? 20 : 230
+                rgba[off] = v
+                rgba[off + 1] = v
+                rgba[off + 2] = v
+                rgba[off + 3] = 255
+            }
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let cg = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ) else {
+            XCTFail("Failed to create synthetic striped test CGImage")
+            return
+        }
+
+        // targetY is 200 (busy striped area), searchRadius covers the clean 260...320 white gutter
+        let chosenY = FullChapterTranslator.findQuietCutY(in: cg, targetY: 200, searchRadius: 150)
+        XCTAssertTrue((260...320).contains(chosenY), "Expected quiet cut inside white gutter 260...320, got \(chosenY)")
+    }
+
+    func testMergeAndPadPatchRectsClampsAndMergesOverlaps() {
+        let clusters = [
+            TextCluster(id: 1, box: CGRect(x: 10, y: 10, width: 60, height: 30), text: "A", isVertical: false),
+            TextCluster(id: 2, box: CGRect(x: 65, y: 12, width: 55, height: 32), text: "B", isVertical: false),
+            TextCluster(id: 3, box: CGRect(x: 400, y: 500, width: 80, height: 40), text: "C", isVertical: false),
+            TextCluster(id: 4, box: CGRect(x: 200, y: 200, width: 40, height: 20), text: "noise", isVertical: false),
+        ]
+        // Only clusters 1, 2, 3 are translated; cluster 4 is omitted (untranslated/noise)
+        let merged = FullChapterTranslator.mergeAndPadPatchRects(
+            clusters: clusters,
+            translatedIds: [1, 2, 3],
+            imageWidth: 500,
+            imageHeight: 530,
+            padding: 20,
+            mergeGap: 8
+        )
+
+        XCTAssertEqual(merged.count, 2, "Adjacent clusters 1 & 2 must merge while distant cluster 3 stays separate")
+        let first = merged[0]
+        XCTAssertEqual(first.minX, 0, accuracy: 0.5, "Top-left padded rect must clamp to minX = 0")
+        XCTAssertEqual(first.minY, 0, accuracy: 0.5, "Top-left padded rect must clamp to minY = 0")
+        XCTAssertGreaterThanOrEqual(first.maxX, 140)
+
+        let second = merged[1]
+        XCTAssertEqual(second.maxX, 500, accuracy: 0.5, "Bottom-right padded rect must clamp to imageWidth = 500")
+        XCTAssertEqual(second.maxY, 530, accuracy: 0.5, "Bottom-right padded rect must clamp to imageHeight = 530")
+    }
+
+    func testGeminiRollingContextPromptCapsAt12AndOmitsWhenEmpty() {
+        let emptyPrompt = GeminiTranslateService.buildTranslationPrompt(
+            inputJsonString: "[{\"id\":0,\"text\":\"Hi\"}]",
+            translationStyle: "Tự nhiên",
+            previousContext: []
+        )
+        XCTAssertFalse(emptyPrompt.contains("Ngữ cảnh các câu thoại vừa dịch"), "Empty context must omit context block")
+
+        let manyPairs = (0..<18).map { i in
+            TranslatedBubblePair(original: "SRC_\(i)", translated: "DST_\(i)")
+        }
+        let ctxPrompt = GeminiTranslateService.buildTranslationPrompt(
+            inputJsonString: "[{\"id\":0,\"text\":\"Hi\"}]",
+            translationStyle: "Tự nhiên",
+            previousContext: manyPairs
+        )
+        XCTAssertTrue(ctxPrompt.contains("KHÔNG dịch lại"), "Rolling context block must instruct Gemini not to re-translate")
+        XCTAssertFalse(ctxPrompt.contains("SRC_0 => DST_0"), "Oldest items beyond 12 must be dropped")
+        XCTAssertFalse(ctxPrompt.contains("SRC_5 => DST_5"), "Item 5 (outside last 12 of 0..<18) must be dropped")
+        XCTAssertTrue(ctxPrompt.contains("SRC_6 => DST_6"), "Item 6 (first of last 12) must be kept")
+        XCTAssertTrue(ctxPrompt.contains("SRC_17 => DST_17"), "Latest item 17 must be kept")
+    }
 }

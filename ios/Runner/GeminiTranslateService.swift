@@ -1,6 +1,6 @@
 import Foundation
 
-struct OcrClusterInput {
+struct OcrClusterInput: Sendable {
     let id: Int
     let text: String
 }
@@ -42,6 +42,7 @@ final class GeminiTranslateService {
         modelId: String,
         apiKey: String,
         translationStyle: String,
+        previousContext: [TranslatedBubblePair] = [],
         completion: @escaping (Result<[Int: String], Error>) -> Void
     ) {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -67,18 +68,11 @@ final class GeminiTranslateService {
             return
         }
 
-        let prompt = """
-        Bạn là biên dịch viên truyện tranh chuyên nghiệp (Manga/Manhwa/Manhua/Comic).
-        Hãy dịch các đoạn thoại OCR dưới đây (có thể là tiếng Nhật, Hàn, Trung hoặc Anh) sang Tiếng Việt theo phong cách: \(translationStyle).
-        Yêu cầu:
-        - Dịch tự nhiên, đúng ngữ cảnh thoại truyện tranh, thật ngắn gọn súc tích để vừa khít khung bóng thoại nhỏ.
-        - Sửa lỗi nhận diện OCR nhỏ nếu rõ ngữ cảnh (ví dụ ký tự gần giống).
-        - Nếu mục nào chỉ là ký tự nhiễu/rác hoặc dấu câu vô nghĩa do lỗi quét (không phải thoại hay từ có nghĩa), trả về "vi": "" (chuỗi rỗng).
-        - Giữ nguyên id tương ứng và trả về JSON array đúng định dạng: [{"id": 0, "vi": "..."}].
-
-        Danh sách câu cần dịch:
-        \(inputJsonString)
-        """
+        let prompt = Self.buildTranslationPrompt(
+            inputJsonString: inputJsonString,
+            translationStyle: translationStyle,
+            previousContext: previousContext
+        )
 
         let fastGenConfig: [String: Any] = [
             "temperature": 0.25,
@@ -193,6 +187,44 @@ final class GeminiTranslateService {
                 completion(.failure(GeminiError.httpError(statusCode, msg)))
             }
         }.resume()
+    }
+
+    static func buildTranslationPrompt(
+        inputJsonString: String,
+        translationStyle: String,
+        previousContext: [TranslatedBubblePair] = []
+    ) -> String {
+        let recentContext = previousContext
+            .filter {
+                !$0.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !$0.translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            .suffix(12)
+
+        var contextBlock = ""
+        if !recentContext.isEmpty {
+            let lines = recentContext.map { pair in
+                "- \(pair.original) => \(pair.translated)"
+            }.joined(separator: "\n")
+            contextBlock = """
+
+            Ngữ cảnh các câu thoại vừa dịch ngay trước đó (CHỈ dùng để giữ nhất quán tên nhân vật, xưng hô tôi/ta/em/anh/cậu... và mạch truyện; KHÔNG dịch lại hay thêm vào mảng JSON kết quả):
+            \(lines)
+            """
+        }
+
+        return """
+        Bạn là biên dịch viên truyện tranh chuyên nghiệp (Manga/Manhwa/Manhua/Comic).
+        Hãy dịch các đoạn thoại OCR dưới đây (có thể là tiếng Nhật, Hàn, Trung hoặc Anh) sang Tiếng Việt theo phong cách: \(translationStyle).
+        Yêu cầu:
+        - Dịch tự nhiên, đúng ngữ cảnh thoại truyện tranh, thật ngắn gọn súc tích để vừa khít khung bóng thoại nhỏ.
+        - Sửa lỗi nhận diện OCR nhỏ nếu rõ ngữ cảnh (ví dụ ký tự gần giống).
+        - Nếu mục nào chỉ là ký tự nhiễu/rác hoặc dấu câu vô nghĩa do lỗi quét (không phải thoại hay từ có nghĩa), trả về "vi": "" (chuỗi rỗng).
+        - Giữ nguyên id tương ứng và trả về JSON array đúng định dạng: [{"id": 0, "vi": "..."}].
+        \(contextBlock)
+        Danh sách câu cần dịch:
+        \(inputJsonString)
+        """
     }
 
     private func allowedModelId(_ raw: String) -> String {

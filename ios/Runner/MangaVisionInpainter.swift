@@ -12,7 +12,7 @@ struct TextCluster {
     var lineBoxes: [CGRect] = []
 }
 
-struct TranslatedBubblePair {
+struct TranslatedBubblePair: Sendable {
     let original: String
     let translated: String
 }

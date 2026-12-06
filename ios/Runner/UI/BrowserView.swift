@@ -62,9 +62,14 @@ struct BrowserView: View {
                 errorToastBanner(errorToast)
             }
 
-            // Full-chapter scroll & stitch HUD
-            if case .idle = fullChapter.phase {} else if fullChapter.phase != .completed {
-                fullChapterProgressOverlay
+            // Full-chapter / Live preparation HUD
+            if !fullChapter.presentReader {
+                switch fullChapter.phase {
+                case .idle, .completed:
+                    EmptyView()
+                default:
+                    fullChapterProgressOverlay
+                }
             }
         }
         .onAppear {
@@ -86,6 +91,11 @@ struct BrowserView: View {
                 if UserDefaults.standard.bool(forKey: "tt_debug_open_adblock") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         showAdBlockSheet = true
+                    }
+                }
+                if UserDefaults.standard.bool(forKey: "tt_debug_open_reader") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        fullChapter.loadPreviewSessionForDebug()
                     }
                 }
             }
@@ -174,10 +184,10 @@ struct BrowserView: View {
         }
         .fullScreenCover(isPresented: $fullChapter.presentReader) {
             FullChapterReaderView(
-                strips: fullChapter.translatedStrips,
+                translator: fullChapter,
                 chapterTitle: webController.pageTitle.isEmpty ? "Chương đã dịch" : webController.pageTitle,
                 onClose: {
-                    fullChapter.presentReader = false
+                    fullChapter.closeReader()
                 }
             )
         }
@@ -596,18 +606,36 @@ struct BrowserView: View {
 
                 Spacer(minLength: 6)
 
-                // Nút ngắn tách riêng bên phải: Chạm để Dịch, Nhấn giữ để Dịch Full chương
+                // Nút ngắn tách riêng bên phải: Chạm để Dịch, Nhấn giữ để chọn Dịch Live hoặc Dịch Full chương
                 Menu {
-                    Section("Dịch Full chương") {
+                    Section("Dịch Live · Đọc ngay") {
+                        Button {
+                            startLiveChapter(layout: .scroll, startMode: .fromTop)
+                        } label: {
+                            Label("Cuộn đọc ngay", systemImage: "bolt.fill")
+                        }
+                        Button {
+                            startLiveChapter(layout: .scroll, startMode: .fromCurrentPosition)
+                        } label: {
+                            Label("Từ vị trí đang xem", systemImage: "play.circle")
+                        }
+                        Button {
+                            startLiveChapter(layout: .pagedRTL, startMode: .fromTop)
+                        } label: {
+                            Label("Lật trang (Manga)", systemImage: "book.pages")
+                        }
+                    }
+
+                    Section("Dịch Full · Giữ trọn mạch") {
                         Button {
                             startFullChapter(.fromTop)
                         } label: {
-                            Label("Cuộn từ đầu chương", systemImage: "arrow.up.to.line")
+                            Label("Toàn chương (từ đầu)", systemImage: "arrow.up.to.line")
                         }
                         Button {
                             startFullChapter(.fromCurrentPosition)
                         } label: {
-                            Label("Cuộn từ vị trí hiện tại", systemImage: "arrow.down.circle")
+                            Label("Từ vị trí hiện tại", systemImage: "arrow.down.circle")
                         }
                     }
                 } label: {
@@ -800,20 +828,62 @@ struct BrowserView: View {
         }
     }
 
-    // MARK: - Full-Chapter Progress Overlay
+    // MARK: - Full-Chapter / Live Progress Overlay
 
     private var fullChapterProgressOverlay: some View {
         let theme = settings.appTheme
+        let hudTint = theme.floatingGlassTint(clear: false)
         return ZStack {
             Color.black.opacity(0.45).ignoresSafeArea()
 
             VStack(spacing: 14) {
-                if case .failed(let msg) = fullChapter.phase {
+                if case .liveUnsupported(let msg) = fullChapter.phase {
+                    Image(systemName: "bolt.slash.circle.fill")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.orange)
+                    Text("Không hỗ trợ Dịch Live ở trang này")
+                        .font(.headline)
+                        .foregroundStyle(theme.floatingForeground)
+                        .multilineTextAlignment(.center)
+                    Text(msg)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            fullChapter.clearError()
+                        } label: {
+                            Text("Đóng")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(theme.floatingForeground)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .adaptiveGlassCapsule(tint: hudTint, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let mode = fullChapter.lastStartMode
+                            fullChapter.clearError()
+                            startFullChapter(mode)
+                        } label: {
+                            Text("Chuyển sang Dịch Full")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .adaptiveGlassCapsule(tint: theme.accentColor, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else if case .failed(let msg) = fullChapter.phase {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 30))
                         .foregroundStyle(.orange)
-                    Text("Dịch Full Chương tạm dừng")
+                    Text(fullChapter.translationMode == .live ? "Dịch Live tạm dừng" : "Dịch Full Chương tạm dừng")
                         .font(.headline)
+                        .foregroundStyle(theme.floatingForeground)
                     Text(msg)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -829,8 +899,9 @@ struct BrowserView: View {
                     HStack(spacing: 10) {
                         ProgressView()
                             .tint(theme.accentColor)
-                        Text("Dịch Full Chương")
+                        Text(fullChapter.translationMode == .live ? "Đang chuẩn bị Dịch Live" : "Dịch Full Chương")
                             .font(.headline.bold())
+                            .foregroundStyle(theme.floatingForeground)
                         Spacer()
                     }
 
@@ -848,13 +919,14 @@ struct BrowserView: View {
                         } label: {
                             Text("Hủy")
                                 .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(theme.floatingForeground)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .adaptiveGlassCapsule(interactive: true)
+                                .adaptiveGlassCapsule(tint: hudTint, interactive: true)
                         }
                         .buttonStyle(.plain)
 
-                        if fullChapter.phase.isScrolling {
+                        if fullChapter.phase.canStopEarly {
                             Button {
                                 fullChapter.stopAndTranslateNow()
                             } label: {
@@ -872,7 +944,7 @@ struct BrowserView: View {
             }
             .padding(20)
             .frame(maxWidth: 340)
-            .adaptiveGlass(in: RoundedRectangle(cornerRadius: 22), interactive: false)
+            .adaptiveGlass(in: RoundedRectangle(cornerRadius: 22), tint: hudTint, interactive: false)
             .padding(24)
         }
     }
@@ -946,6 +1018,18 @@ struct BrowserView: View {
                 showToast(error.localizedDescription)
             }
         }
+    }
+
+    private func startLiveChapter(layout: ChapterReadingLayout, startMode: CaptureStartMode) {
+        activeOverlay = nil
+        scanPreview = nil
+        errorToast = nil
+        fullChapter.startLiveChapter(
+            webController: webController,
+            settings: settings,
+            layout: layout,
+            startMode: startMode
+        )
     }
 
     private func startFullChapter(_ mode: CaptureStartMode) {

@@ -12,6 +12,16 @@ struct ExtractedWebImage: Identifiable, Equatable {
     let height: Int
 }
 
+struct ChapterMediaItem: Sendable {
+    let index: Int
+    let url: String
+    let kind: String
+    let canvasId: String?
+    let width: Int
+    let height: Int
+    let topDoc: Double
+}
+
 struct ScanPreviewPayload: Equatable {
     let cropRect: CGRect
     let normalizedBoxes: [CGRect]
@@ -456,6 +466,176 @@ final class MangaWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate
                 cont.resume(returning: image)
             }
         }
+    }
+
+    // MARK: - Direct Chapter Media Collection & Fetching
+
+    func collectChapterMedia(minDocY: Double = 0) async -> [ChapterMediaItem] {
+        var items = await evalCollectChapterMedia(minDocY: minDocY)
+        if items.count < 2 {
+            let metrics = await getScrollMetrics()
+            if metrics.maxScrollY > metrics.viewportH * 1.4 {
+                let originalY = metrics.scrollY
+                _ = await evalJs("window.__ttApi && window.__ttApi.nudgeLazyImages && window.__ttApi.nudgeLazyImages()")
+                _ = await scrollToY(min(metrics.maxScrollY, originalY + metrics.viewportH))
+                try? await Task.sleep(for: .milliseconds(280))
+                let retried = await evalCollectChapterMedia(minDocY: minDocY)
+                if retried.count > items.count {
+                    items = retried
+                }
+                _ = await scrollToY(originalY)
+            }
+        }
+        return items
+    }
+
+    private func evalCollectChapterMedia(minDocY: Double) async -> [ChapterMediaItem] {
+        await withCheckedContinuation { cont in
+            let js = "window.__ttApi && window.__ttApi.collectChapterMedia ? window.__ttApi.collectChapterMedia({minDocY: \(minDocY)}) : []"
+            webView.evaluateJavaScript(js) { val, _ in
+                guard let arr = val as? [[String: Any]] else {
+                    cont.resume(returning: [])
+                    return
+                }
+                let parsed: [ChapterMediaItem] = arr.compactMap { dict in
+                    guard let url = dict["url"] as? String, !url.isEmpty else { return nil }
+                    let idx = dict["index"] as? Int ?? 0
+                    let kind = dict["kind"] as? String ?? "img"
+                    let cid = dict["canvasId"] as? String
+                    let w = dict["width"] as? Int ?? 0
+                    let h = dict["height"] as? Int ?? 0
+                    let topDoc = (dict["topDoc"] as? Double) ?? Double(dict["topDoc"] as? Int ?? 0)
+                    return ChapterMediaItem(
+                        index: idx,
+                        url: url,
+                        kind: kind,
+                        canvasId: cid,
+                        width: w,
+                        height: h,
+                        topDoc: topDoc
+                    )
+                }
+                cont.resume(returning: parsed)
+            }
+        }
+    }
+
+    private func evalJs(_ js: String) async -> Any? {
+        await withCheckedContinuation { cont in
+            webView.evaluateJavaScript(js) { val, _ in
+                cont.resume(returning: val)
+            }
+        }
+    }
+
+    func currentUserAgent() -> String {
+        _webView?.customUserAgent ?? ""
+    }
+
+    func currentCookieHeader(for url: URL) async -> String? {
+        guard let store = _webView?.configuration.websiteDataStore.httpCookieStore else {
+            return nil
+        }
+        let allCookies = await store.allCookies()
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.isEmpty ? "/" : url.path
+        let isSecure = url.scheme?.lowercased() == "https"
+        let now = Date()
+        let matching = allCookies.filter { cookie in
+            if let exp = cookie.expiresDate, exp < now { return false }
+            if cookie.isSecure && !isSecure { return false }
+            let dom = cookie.domain.lowercased()
+            let domainMatches: Bool
+            if dom.hasPrefix(".") {
+                let bare = String(dom.dropFirst())
+                domainMatches = host == bare || host.hasSuffix("." + bare)
+            } else {
+                domainMatches = host == dom
+            }
+            guard domainMatches else { return false }
+            return path.hasPrefix(cookie.path) || cookie.path == "/"
+        }
+        guard !matching.isEmpty else { return nil }
+        return HTTPCookie.requestHeaderFields(with: matching)["Cookie"]
+    }
+
+    func fetchImageDataViaWebView(url: String, kind: String, canvasId: String?) async -> Data? {
+        if url.hasPrefix("data:image/") {
+            return Self.decodeBase64DataUrl(url)
+        }
+        guard let wv = _webView else { return nil }
+        let jsBody = """
+        if (kind === 'canvas' && canvasId) {
+          const c = document.querySelector('[data-tt-canvas-id="' + canvasId + '"]');
+          if (!c) return null;
+          try {
+            return c.toDataURL('image/jpeg', 0.92);
+          } catch (e) {
+            return null;
+          }
+        }
+        if (targetUrl) {
+          try {
+            const resp = await fetch(targetUrl, { credentials: 'include' });
+            if (resp && resp.ok) {
+              const blob = await resp.blob();
+              if (blob && blob.size > 0) {
+                const dataUrl = await new Promise((resolve) => {
+                  const fr = new FileReader();
+                  fr.onloadend = () => resolve(typeof fr.result === 'string' ? fr.result : null);
+                  fr.onerror = () => resolve(null);
+                  fr.readAsDataURL(blob);
+                });
+                if (dataUrl) return dataUrl;
+              }
+            }
+          } catch (e) {}
+          const imgs = document.querySelectorAll('img');
+          for (const img of imgs) {
+            const cur = img.currentSrc || img.src || '';
+            if (cur === targetUrl && img.complete && img.naturalWidth > 0) {
+              try {
+                const cv = document.createElement('canvas');
+                cv.width = img.naturalWidth;
+                cv.height = img.naturalHeight;
+                const ctx = cv.getContext('2d');
+                if (ctx) {
+                  ctx.drawImage(img, 0, 0);
+                  return cv.toDataURL('image/jpeg', 0.92);
+                }
+              } catch (e) {}
+            }
+          }
+        }
+        return null;
+        """
+        let args: [String: Any] = [
+            "targetUrl": url,
+            "kind": kind,
+            "canvasId": canvasId ?? "",
+        ]
+        do {
+            let result = try await wv.callAsyncJavaScript(
+                jsBody,
+                arguments: args,
+                in: nil,
+                contentWorld: .page
+            )
+            guard let dataUrl = result as? String, !dataUrl.isEmpty else {
+                return nil
+            }
+            return Self.decodeBase64DataUrl(dataUrl)
+        } catch {
+            return nil
+        }
+    }
+
+    private nonisolated static func decodeBase64DataUrl(_ dataUrl: String) -> Data? {
+        guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
+        let meta = dataUrl[..<comma].lowercased()
+        guard meta.contains(";base64") else { return nil }
+        let b64 = String(dataUrl[dataUrl.index(after: comma)...])
+        return Data(base64Encoded: b64, options: .ignoreUnknownCharacters)
     }
 
     func captureCleanViewportAndTranslate(

@@ -32,9 +32,11 @@ enum MangaPageScript {
 
       function resolveImageUrl(img) {
         const attrs = [
+          'data-full-src',
           'data-src',
           'data-original',
           'data-lazy-src',
+          'data-lazy',
           'data-url',
           'data-cfsrc',
           'data-echo',
@@ -52,6 +54,26 @@ enum MangaPageScript {
           try {
             return new URL(trimmed, location.href).href;
           } catch (_) {}
+        }
+        const srcset = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
+        if (srcset) {
+          let bestUrl = '';
+          let bestW = -1;
+          for (const part of srcset.split(',')) {
+            const tokens = part.trim().split(/\\s+/);
+            if (!tokens[0]) continue;
+            const wMatch = tokens[1] ? parseInt(tokens[1], 10) : 0;
+            const wScore = isNaN(wMatch) ? 0 : wMatch;
+            if (!BAD_IMAGE_REGEX.test(tokens[0]) && wScore >= bestW) {
+              bestW = wScore;
+              bestUrl = tokens[0];
+            }
+          }
+          if (bestUrl) {
+            try {
+              return new URL(bestUrl, location.href).href;
+            } catch (_) {}
+          }
         }
         return img.currentSrc || img.src || '';
       }
@@ -359,6 +381,160 @@ enum MangaPageScript {
         TT_STATE.hiddenBackup = [];
       }
 
+      let canvasSeq = 0;
+
+      function hasComicHintAncestor(el) {
+        let cur = el.parentElement;
+        while (cur && cur !== document.body) {
+          const idClass = (cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '');
+          if (COMIC_HINT_REGEX.test(idClass)) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+
+      function collectChapterMedia(opts) {
+        const minDocY = (opts && typeof opts.minDocY === 'number') ? opts.minDocY : 0;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+        const scrollY = window.scrollY || window.pageYOffset || 0;
+        const allImgs = Array.from(document.querySelectorAll('img'));
+        const rawItems = [];
+        const confirmedParents = new Set();
+
+        for (const img of allImgs) {
+          if (isInIgnoredZone(img)) continue;
+          const style = getComputedStyle(img);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+
+          const url = resolveImageUrl(img);
+          if (!url || (!url.startsWith('http') && !url.startsWith('data:image/') && !url.startsWith('blob:'))) continue;
+
+          const rect = img.getBoundingClientRect();
+          const natW = img.naturalWidth || 0;
+          const natH = img.naturalHeight || 0;
+          const effW = Math.max(natW, rect.width);
+          const effH = Math.max(natH, rect.height);
+          const minWidth = Math.min(200, vw * 0.42);
+
+          if (BAD_IMAGE_REGEX.test(url) && effW < vw * 0.65) continue;
+
+          const ratio = rect.height > 1 ? (rect.width / rect.height) : (natH > 1 ? (natW / natH) : 0);
+          const isThinBanner = (ratio > 4.2 && effH < 160);
+          if (isThinBanner) continue;
+
+          const hintContainer = hasComicHintAncestor(img);
+          const isCenterColumn = !TT_STATE.centerColumnOnly || rect.width === 0 || (Math.abs((rect.left + rect.width / 2) - vw / 2) <= vw * 0.30 && rect.width >= vw * 0.38);
+          const confirmed = (effW >= minWidth && effH >= 65 && isCenterColumn);
+          const isLazyPlaceholder = (hintContainer !== null && !BAD_IMAGE_REGEX.test(url) && (rect.width === 0 || rect.width >= vw * 0.35 || natW === 0));
+
+          if (confirmed && img.parentElement) {
+            confirmedParents.add(img.parentElement);
+            if (img.parentElement.parentElement) {
+              confirmedParents.add(img.parentElement.parentElement);
+            }
+          }
+
+          let kind = 'img';
+          if (url.startsWith('blob:')) kind = 'blob';
+          else if (url.startsWith('data:image/')) kind = 'data';
+
+          rawItems.push({
+            el: img,
+            parent: img.parentElement,
+            grandparent: img.parentElement ? img.parentElement.parentElement : null,
+            hintContainer: hintContainer,
+            url: url,
+            kind: kind,
+            canvasId: null,
+            width: Math.round(natW || rect.width || vw),
+            height: Math.round(natH || rect.height || Math.round(vw * 1.4)),
+            rectW: rect.width,
+            topDoc: rect.top + scrollY,
+            confirmed: confirmed,
+            isLazyPlaceholder: isLazyPlaceholder
+          });
+        }
+
+        let items = rawItems.filter(it => {
+          if (it.confirmed || it.isLazyPlaceholder) return true;
+          if (it.parent && confirmedParents.has(it.parent)) return !BAD_IMAGE_REGEX.test(it.url);
+          if (it.grandparent && confirmedParents.has(it.grandparent)) return !BAD_IMAGE_REGEX.test(it.url);
+          return false;
+        });
+
+        const confirmedWidths = items.filter(it => it.rectW > 10).map(it => it.rectW).sort((a, b) => a - b);
+        if (confirmedWidths.length >= 3) {
+          const medianW = confirmedWidths[Math.floor(confirmedWidths.length / 2)];
+          items = items.filter(it => {
+            if (it.hintContainer !== null) return true;
+            if (it.rectW > 0 && it.rectW < Math.max(160, medianW * 0.52)) return false;
+            return true;
+          });
+        }
+
+        const canvases = Array.from(document.querySelectorAll('canvas'));
+        for (const c of canvases) {
+          if (isInIgnoredZone(c)) continue;
+          const style = getComputedStyle(c);
+          if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) continue;
+          const rect = c.getBoundingClientRect();
+          if (rect.width < 240 || rect.height < 140) continue;
+          let cid = c.getAttribute('data-tt-canvas-id');
+          if (!cid) {
+            cid = 'ttc_' + (++canvasSeq);
+            c.setAttribute('data-tt-canvas-id', cid);
+          }
+          items.push({
+            url: 'canvas://' + cid,
+            kind: 'canvas',
+            canvasId: cid,
+            width: Math.round(c.width || rect.width),
+            height: Math.round(c.height || rect.height),
+            topDoc: rect.top + scrollY
+          });
+        }
+
+        items.sort((a, b) => a.topDoc - b.topDoc);
+
+        const seen = new Set();
+        const result = [];
+        for (const it of items) {
+          if (minDocY > 0 && (it.topDoc + Math.max(it.height, 120)) < minDocY) continue;
+          if (it.kind !== 'canvas') {
+            if (seen.has(it.url)) continue;
+            seen.add(it.url);
+          }
+          result.push({
+            index: result.length,
+            url: it.url,
+            kind: it.kind,
+            canvasId: it.canvasId,
+            width: it.width,
+            height: it.height,
+            topDoc: Math.round(it.topDoc)
+          });
+        }
+        return result;
+      }
+
+      function nudgeLazyImages() {
+        const imgs = document.querySelectorAll('img');
+        for (const img of imgs) {
+          if (img.getAttribute('loading') === 'lazy') {
+            img.setAttribute('loading', 'eager');
+          }
+          const lazyUrl = resolveImageUrl(img);
+          if (lazyUrl && (!img.src || img.src.startsWith('data:image/gif') || img.src.indexOf('placeholder') !== -1) && !img.src.startsWith('blob:')) {
+            if (hasComicHintAncestor(img)) {
+              img.src = lazyUrl;
+            }
+          }
+        }
+        return true;
+      }
+
       window.__ttApi = {
         rescan: function(opts) {
           if (opts) {
@@ -368,6 +544,8 @@ enum MangaPageScript {
           }
           return extractCenterComicImages();
         },
+        collectChapterMedia: collectChapterMedia,
+        nudgeLazyImages: nudgeLazyImages,
         prepareCleanSnapshot: prepareCleanSnapshot,
         restoreAfterSnapshot: restoreAfterSnapshot,
         getScrollMetrics: getScrollMetrics,
